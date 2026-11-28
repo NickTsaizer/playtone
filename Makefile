@@ -24,6 +24,15 @@ $(BUILD)/decoder-tests.c: tests/decoder_reconnect.bend tests/fixtures/listener_p
 $(BUILD)/cache-tests.c: tests/played_cache.bend tests/decoder_reconnect.bend tests/audio_stream.bend $(sources) | $(BUILD)
 	$(BEND) "$<" -o "$@"
 
+$(BUILD)/error-log-tests.c: tests/error_log.bend src/errors.bend src/playback.bend src/error_log.c src/error_log.h | $(BUILD)
+	$(BEND) "$<" -o "$@"
+
+$(BUILD)/tui-lease.c: tests/fixtures/tui_lease.bend $(sources) | $(BUILD)
+	$(BEND) "$<" -o "$@"
+
+$(BUILD)/error-log-tests $(BUILD)/tui-lease: %: %.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) "$<" -o "$@" $(LDFLAGS) -Isrc -pthread -lm
+
 $(BUILD)/playtone $(BUILD)/cache-tests: %: %.c
 	$(PKG_CONFIG) --print-errors --exists $(packages)
 	$(CC) $(CPPFLAGS) $(CFLAGS) "$<" -o "$@" $(LDFLAGS) -pthread -lm $(media_flags)

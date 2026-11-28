@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,6 +32,9 @@ CURLcode fixture_perform(CURL *curl) {
     return CURLE_URL_MALFORMAT;
   }
   if (!mark(base, first ? ".cover-start" : ".cover-second", local)) return CURLE_WRITE_ERROR;
+  struct stat attempts;
+  const char *retry = getenv("PLAYTONE_TEST_RESOLVE");
+  if (first && retry && !strcmp(retry, "recover") && stat(local, &attempts) == 0 && attempts.st_size <= 5) return CURLE_RECV_ERROR;
   int n = snprintf(local, sizeof(local), "%s%s", base, first ? ".cover-go" : ".cover-second-go");
   if (n < 0 || n >= (int)sizeof(local)) return CURLE_URL_MALFORMAT;
   for (int i = 0; i < 400 && access(local, F_OK); ++i) nanosleep(&(struct timespec){.tv_nsec = 10000000}, NULL);

@@ -1,6 +1,7 @@
 import Base
 import ../src/artwork.bend as Art
-import ../src/cover_memory.bend as Memory
+import ../src/graphics.bend as Graphics
+import ../src/ytmusic.bend as Music
 
 def expect(ok: Bool, label: String) -> IO(Unit):
   match ok:
@@ -9,45 +10,44 @@ def expect(ok: Bool, label: String) -> IO(Unit):
     case False{}:
       IO.die(Unit, 1, label)
 
-def spec(width: U32) -> Art.Spec:
-  Art.Spec{Art.Source{"ABCDEFGHIJK", "https://i.ytimg.com/fixture.png"}, 1000, width, 280, 28n, 14n, 0, 0}
+def spec(id: String) -> Art.Spec:
+  Art.Spec{Art.Source{id, ""}, 1000, 280, 280, 28n, 14n, 0, 0}
 
-def filled(count: Nat) -> Art.Cache():
-  match count:
-    case 0n:
-      []
-    case 1n+left:
-      +previous = left
-      Memory.remember(filled(previous), spec(U32.from_nat(1n+previous)), (6, "pixels"))
-
-def found(result: +Sigma<Maybe<&2, Art.CachedCover>, _ => Art.Cache()>) -> Bool:
-  match result:
-    case (Some{Art.CachedCover{_, (_, "pixels")}}, _):
-      True{}
+def lookup_is(box: Art.Box, url: String, lookup: String) -> Bool:
+  match box:
+    case Art.Box{_, Some{Art.Source{"ABCDEFGHIJK", source}}, query}:
+      String.eq(source, url) && String.eq(query, lookup)
     case _:
       False{}
 
-def hit(cache: Art.Cache(), key: Art.Spec) -> Bool:
-  found(Memory.use(cache, Some{key}))
+def drawn(overlay: Art.Overlay, text: String) -> Bool:
+  match overlay:
+    case Art.Overlay{Some{_}, "", draw}:
+      String.eq(draw, text)
+    case _:
+      False{}
 
-def touched(res: +Sigma<Maybe<&2, Art.CachedCover>, _ => Art.Cache()>) -> Art.Cache():
-  (cover, cache) = res
-  cache
+def erased(overlay: Art.Overlay, text: String) -> Bool:
+  match overlay:
+    case Art.Overlay{None{}, erase, ""}:
+      String.eq(erase, text)
+    case _:
+      False{}
 
 def main() -> IO(Unit):
   do IO<Unit>:
-    +full : Art.Cache() = filled(16n)
-    expect(hit(full, spec(1)), "Cache did not retain 16 covers.")
-    expect(Bool.not(hit(full, spec(17))), "Cache hit reused the wrong pixel geometry.")
-    +reordered : Art.Cache() = touched(Memory.use(full, Some{spec(1)}))
-    +added : Art.Cache() = Memory.remember(reordered, spec(17), (6, "pixels"))
-    expect(hit(added, spec(1)) && hit(added, spec(17)) && Bool.not(hit(added, spec(2))), "Adding cover 17 did not evict the least recently used cover.")
+    +slot : Art.Slot = Art.Slot{2n, 79n, 28n, 14n, False{}}
+    +missing : Music.Track = Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Song", "Author", None{}, None{}, None{}}
+    +known : Music.Track = Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Song", "Author", Some{"https://example.org/art"}, None{}, None{}}
+    expect(lookup_is(Art.song_box(slot, Some{missing}, True{}), "", "Song Author"), "A playlist track without a URL cannot look up its cover.")
+    expect(lookup_is(Art.song_box(slot, Some{missing}, False{}), "", ""), "An offline History selection tried to look up its cover.")
+    expect(lookup_is(Art.song_box(slot, Some{known}, True{}), "https://example.org/art", ""), "A known cover also requested a lookup.")
 
-    +one : Art.Cache() = Memory.remember([], spec(1), (4194304, "pixels"))
-    +two : Art.Cache() = Memory.remember(one, spec(2), (2097152, "pixels"))
-    expect(hit(two, spec(1)) && hit(two, spec(2)), "Cache did not retain payloads exactly at the byte budget.")
-    +over : Art.Cache() = Memory.remember(two, spec(3), (1, "pixels"))
-    expect(hit(over, spec(2)) && hit(over, spec(3)) && Bool.not(hit(over, spec(1))), "Cache did not drop the least recently used bytes to fit the budget.")
-    +too_large : Art.Cache() = Memory.remember(two, spec(4), (6291457, "pixels"))
-    expect(hit(too_large, spec(1)) && hit(too_large, spec(2)) && Bool.not(hit(too_large, spec(4))), "A cover larger than the budget displaced usable covers.")
-    IO.print("Artwork cache tests passed.")
+    +wanted : Art.Spec = spec("ABCDEFGHIJK")
+    +other : Art.Spec = spec("LMNOPQRSTUV")
+    +shown : Maybe<&2, Art.Placed> = Some{Art.Placed{slot, wanted}}
+    expect(drawn(Art.overlay(None{}, slot, Some{wanted}, Some{Art.Rendered{wanted, "pixels"}}), Graphics.cursor(2n, 79n) ++ "pixels"), "A fresh cover was not sent to the terminal.")
+    expect(drawn(Art.overlay(shown, slot, Some{wanted}, None{}), ""), "An unchanged placement required a retained pixel payload.")
+    expect(erased(Art.overlay(shown, slot, Some{other}, Some{Art.Rendered{wanted, "stale"}}), Graphics.delete_kitty(1000)), "A changed selection did not delete the old Kitty image or discard stale pixels.")
+    expect(erased(Art.overlay(None{}, slot, Some{wanted}, None{}), ""), "Revisiting a selection reused an old render without a fresh result.")
+    IO.print("Artwork placement tests passed.")

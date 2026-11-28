@@ -268,6 +268,9 @@ def Laws.json_rejects_trailing_input():
 def Laws.json_accepts_signed_numbers_and_keeps_delimiter():
   {==}
 
+def Laws.json_exposes_only_whole_unsigned_numbers():
+  {==}
+
 def Laws.search_error_keeps_invalid_json_explicit(request):
   {==}
 
@@ -368,6 +371,21 @@ def Laws.stopped_worker_cannot_start_playback():
 
 def Laws.stopped_worker_can_release_its_slot():
   {==}
+
+def Laws.cancelled_playback_returns_to_idle(phase):
+  match phase:
+    case Playback.Idle{}:
+      {==}
+    case Playback.Loading{}:
+      {==}
+    case Playback.Prepared{}:
+      {==}
+    case Playback.Playing{}:
+      {==}
+    case Playback.Paused{}:
+      {==}
+    case Playback.Failed{_}:
+      {==}
 
 def Laws.unrelated_worker_cannot_release_active_slot(phase, terminal):
   {==}

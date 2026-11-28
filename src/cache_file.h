@@ -215,7 +215,10 @@ static AVFrame *pt_catalog_cover(int dir, const char *id, const char *url, Cover
   if (frame || !*url) return frame;
 
   CoverBuffer fresh = {.limit = COVER_DOWNLOAD_MAX};
-  frame = cover_fetch(url, &fresh) ? cover_decode(&fresh) : NULL;
+  if (cover_fetch(url, &fresh, id)) {
+    frame = cover_decode(&fresh);
+    if (!frame) cover_problem(id, "Downloaded image is invalid or unsupported.");
+  }
   if (frame) {
     if (flock(dir, LOCK_EX) < 0) {
       *error = errno;

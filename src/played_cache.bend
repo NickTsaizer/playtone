@@ -1,6 +1,7 @@
 import Base
 import ./audio.bend as Sink
 import ./decoder.bend as Decoder
+import ./errors.bend as Errors
 import ./json.bend as Json
 import ./library.bend as Library
 import ./library_store.bend as Store
@@ -85,8 +86,10 @@ def report(result: Result<&2, &2, String, String>) -> IO(Unit):
   match result:
     case Done{_}:
       IO.pure(Unit, Unit{})
-    case Fail{cause}:
-      IO.print_err("Played cache: " ++ cause)
+    case Fail{+cause}:
+      do IO<Unit>:
+        Errors.write_error_log("played cache startup", cause)
+        IO.print_err("Played cache: " ++ cause)
 
 def prepare_art_at(root: Result<&2, &2, String, String>) -> IO(Unit):
   match root:
@@ -151,7 +154,17 @@ def recent_at(root: Result<&2, &2, String, String>) -> IO(Result<&2, &2, String,
         result : Result<&2, &2, String, String> <- scan(dir, 0)
         return recent_rows(result)
 
+def history_result(result: Result<&2, &2, String, List<&2, Music.Track>>) -> IO(Result<&2, &2, String, List<&2, Music.Track>>):
+  match result:
+    case Fail{+cause}:
+      do IO<Result<&2, &2, String, List<&2, Music.Track>>>:
+        Errors.write_error_log("history", cause)
+        return Fail{cause}
+    case ready:
+      IO.pure(Result<&2, &2, String, List<&2, Music.Track>>, ready)
+
 def recent() -> IO(Result<&2, &2, String, List<&2, Music.Track>>):
   do IO<Result<&2, &2, String, List<&2, Music.Track>>>:
     root : Result<&2, &2, String, String> <- directory()
-    recent_at(root)
+    result : Result<&2, &2, String, List<&2, Music.Track>> <- recent_at(root)
+    history_result(result)

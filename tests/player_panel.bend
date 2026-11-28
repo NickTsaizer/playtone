@@ -18,6 +18,11 @@ def expect(ok: Bool, message: String) -> IO(Unit):
     case False{}:
       IO.die(Unit, 1, message)
 
+def has_cover(box: Artwork.Box) -> Bool:
+  match box:
+    case Artwork.Box{_, source, _}:
+      Maybe.is_some(&2, Artwork.Source, source)
+
 def fixture() -> Panel.Bar:
   Panel.Bar{Some{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "На закате", "Author", None{}, Some{"Album"}, Some{205}}}, 7n, False{}, True{}, 12000, Some{205000}, 75, Panel.ShowPause{}}
 
@@ -73,7 +78,7 @@ def verify_cover_border() -> IO(Unit):
     expect(String.eq(border(rows), expected), "Idle footer lost the placeholder border.")
     +middle : String = Maybe.default(&2, String, List.get(&2, String, rows, 2n), "")
     expect(String.starts_with(middle, Artwork.placeholder(True{}, 10n, bg)), "Idle footer lost the centered placeholder.")
-    expect(Bool.not(Maybe.is_some(&2, Artwork.Source, Panel.cover_source(idle))), "Footer without a track tried to load a cover.")
+    expect(Bool.not(has_cover(Panel.cover_box(Panel.geometry(Layout.frame(Layout.viewport(106n, 35n)), idle), idle))), "Footer without a track tried to load a cover.")
 
 def response_state(reply: Mouse.Response) -> Mouse.State:
   match reply:
@@ -178,7 +183,8 @@ def verify_stopped_cover() -> IO(Unit):
     +track : Music.Track = Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "На закате", "Author", None{}, None{}, None{}}
     +stopped : Tui.Sound = Tui.Sound{Playback.State{8n, Playback.Idle{}}, None{}, Tui.TrackView{Some{track}, 0, 12000, None{}, None{}, ""}, Controls.Queue{[track], 0n}, None{}, Playback.Settings{False{}, 75}, 75}
     expect(Bool.not(Maybe.is_some(&2, Music.TrackId, Tui.active_track(stopped))), "Stopped track still showed as playing in results.")
-    expect(Maybe.is_some(&2, Artwork.Source, Panel.cover_source(Tui.sound_bar(stopped, Library.empty()))), "Stopped track kept its title but lost its cover.")
+    +bar : Panel.Bar = Tui.sound_bar(stopped, Library.empty())
+    expect(has_cover(Panel.cover_box(Panel.geometry(Layout.frame(Layout.viewport(106n, 35n)), bar), bar)), "Stopped track kept its title but lost its cover.")
 
 def shows_pending(bar: Panel.Bar) -> Bool:
   match bar:

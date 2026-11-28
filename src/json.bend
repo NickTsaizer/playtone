@@ -4,6 +4,8 @@ type Value is Data:
   Object{fields: List<&2, Field>}
   Array{items: List<&2, Value>}
   JsonText{text: String}
+  Number{unsigned: Maybe<&2, U32>}
+  Boolean{}
   Scalar{}
 
 type Field is Data:
@@ -221,22 +223,37 @@ def integer(s: String) -> Maybe<&2, String>:
     case other:
       one_digit(other)
 
-def scalar(s: Maybe<&2, String>, stack: List<&2, Frame>) -> Job:
+def unsigned_number(fuel: Nat, s: String, +reversed: String) -> Maybe<&2, U32>:
+  match fuel s:
+    case _ SCon{'.', _}:
+      None{}
+    case _ SCon{'e', _}:
+      None{}
+    case _ SCon{'E', _}:
+      None{}
+    case 1n+left SCon{+c, rest}:
+      Bool.pick(Maybe<&2, U32>, digit(c), unsigned_number(left, rest, SCon{c, reversed}), U32.read(String.reverse(reversed)))
+    case 0n SCon{c, _}:
+      Bool.pick(Maybe<&2, U32>, digit(c), None{}, U32.read(String.reverse(reversed)))
+    case _ SNil{}:
+      U32.read(String.reverse(reversed))
+
+def number(s: Maybe<&2, String>, unsigned: Maybe<&2, U32>, stack: List<&2, Frame>) -> Job:
   match s:
     case Some{rest}:
-      ReadResult{Scalar{}, rest, stack}
+      ReadResult{Number{unsigned}, rest, stack}
     case None{}:
       BadJson{}
 
-def literal_if(valid: Bool, rest: String, stack: List<&2, Frame>) -> Job:
+def literal_if(valid: Bool, rest: String, stack: List<&2, Frame>, item: Value) -> Job:
   match valid:
     case True{}:
-      ReadResult{Scalar{}, rest, stack}
+      ReadResult{item, rest, stack}
     case False{}:
       BadJson{}
 
-def literal(+s: String, +what: String, stack: List<&2, Frame>) -> Job:
-  literal_if(String.starts_with(s, what), String.drop(s, String.length(what)), stack)
+def literal(+s: String, +what: String, stack: List<&2, Frame>, item: Value) -> Job:
+  literal_if(String.starts_with(s, what), String.drop(s, String.length(what)), stack, item)
 
 def text_value(q: Quoted, stack: List<&2, Frame>) -> Job:
   match q:
@@ -268,15 +285,15 @@ def value(s: String, stack: List<&2, Frame>) -> Job:
     case SCon{'[', rest}:
       array_first(String.trim_start(rest), stack)
     case SCon{'t', rest}:
-      literal(rest, "rue", stack)
+      literal(rest, "rue", stack, Boolean{})
     case SCon{'f', rest}:
-      literal(rest, "alse", stack)
+      literal(rest, "alse", stack, Boolean{})
     case SCon{'n', rest}:
-      literal(rest, "ull", stack)
+      literal(rest, "ull", stack, Scalar{})
     case SCon{'-', rest}:
-      scalar(fraction(integer(rest)), stack)
-    case other:
-      scalar(fraction(integer(other)), stack)
+      number(fraction(integer(rest)), None{}, stack)
+    case +other:
+      number(fraction(integer(other)), unsigned_number(10n, other, ""), stack)
 
 def colon(s: String, key: String, fields: List<&2, Field>, stack: List<&2, Frame>) -> Job:
   match s:

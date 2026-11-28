@@ -6,6 +6,7 @@
 #include <zlib.h>
 
 #define COVER_PIXEL_MAX (1024u * 1024)
+#define COVER_OUTPUT_MAX (6u * 1024 * 1024)
 
 typedef struct {
   char *url, *directory, *track;
@@ -156,12 +157,16 @@ static bool cover_sixel(CoverWork *cover, uint8_t *rgb) {
 static AVFrame *cover_read_or_download(const CoverWork *cover) {
   if (!*cover->directory) return NULL;
   int dir = open(cover->directory, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
-  if (dir < 0) return NULL;
+  if (dir < 0) {
+    cover_problem(cover->track, strerror(errno));
+    return NULL;
+  }
 
   CoverBuffer input = {0};
   int error = 0;
   AVFrame *frame = pt_catalog_cover(dir, cover->track, cover->url, &input, &error);
   free(input.bytes);
+  if (error) cover_problem(cover->track, strerror(error));
   if (!frame && !error) frame = pt_embedded_cover(dir, cover->track, cover->rate);
   close(dir);
   return frame;
@@ -174,19 +179,21 @@ static void cover_call(IoWork *work) {
 
   uint8_t *rgb = cover_crop(frame, cover->width, cover_art_height(cover));
   av_frame_free(&frame);
-  if (!rgb) return;
+  if (!rgb) {
+    cover_problem(cover->track, "Could not crop artwork.");
+    return;
+  }
   bool ok = cover->kitty_id ? cover_kitty(cover, rgb) : cover_sixel(cover, rgb);
   av_free(rgb);
   work->made = ok && !cover->output.failed && cover->output.size != 0;
+  if (!work->made) cover_problem(cover->track, "Could not encode artwork for the terminal.");
 }
 
 static Term cover_pack(Env e, IoWork *work) {
   CoverWork *cover = (void *)work->data;
   Term result = term_pak(CID(None), 0);
   if (work->made) {
-    Term pixels = io_str(e, cover->output.bytes, cover->output.size);
-    Term encoded = io_tup(e, (Term)cover->output.size, pixels);
-    result = io_box(e, CID(Some), encoded);
+    result = io_box(e, CID(Some), io_str(e, cover->output.bytes, cover->output.size));
   }
   free(cover->output.bytes);
   free(cover->url);
@@ -202,7 +209,7 @@ static Term cover_run(Env e, Term *fields, IoWork *work) {
   CoverWork *cover = io_mem(calloc(1, sizeof(*cover)));
   *cover = (CoverWork){.url = io_cstr(e, fields[2], &length),
     .width = width, .height = height, .cols = fields[6], .rows = fields[7],
-    .kitty_id = kitty_id, .colors = colors, .rate = fields[3], .inset = fields[11], .output = {.limit = fields[10]}};
+    .kitty_id = kitty_id, .colors = colors, .rate = fields[3], .inset = fields[10], .output = {.limit = COVER_OUTPUT_MAX}};
   bool valid_url = strlen(cover->url) == length;
   cover->directory = io_cstr(e, fields[0], &length);
   cover->track = io_cstr(e, fields[1], &length);

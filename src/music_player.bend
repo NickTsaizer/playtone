@@ -1,5 +1,7 @@
 import Base
+import ./audio_source.bend as AudioSource
 import ./decoder.bend as Decoder
+import ./errors.bend as Errors
 import ./library.bend as Library
 import ./listened.bend as Listened
 import ./played_cache.bend as Cache
@@ -9,7 +11,7 @@ import ./ytmusic.bend as Music
 def play_ready(stopped: Bool, url: String, agent: String, start: U32, settings: Playback.Settings, port: Playback.Port) -> IO(Playback.Report):
   match stopped:
     case True{}:
-      IO.pure(Playback.Report, Playback.Ended{})
+      IO.pure(Playback.Report, Playback.Cancelled{})
     case False{}:
       Decoder.play(Decoder.Remote{url, agent, start}, settings, port)
 
@@ -42,12 +44,9 @@ def clock(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> Mayb
 type Source is Data:
   OnDisk{path: String}
   RemoteMedia{source: Music.Source}
-  Unavailable{cause: String}
 
 def play_source(source: Source, start: U32, settings: Playback.Settings, port: Playback.Port) -> IO(Playback.Report):
   match source:
-    case Unavailable{cause}:
-      IO.pure(Playback.Report, Playback.Fault{cause})
     case OnDisk{path}:
       Decoder.play(Decoder.Local{path, start}, settings, port)
     case RemoteMedia{Music.Source{url, agent, 0}}:
@@ -77,10 +76,11 @@ def text_start(value: Maybe<&1, U32>) -> U32:
     case None{}:
       0
 
-def cache_warning(port: Playback.Port, cause: String) -> IO(Unit):
+def cache_warning(port: Playback.Port, +cause: String) -> IO(Unit):
   match port:
     case Playback.Port{_, _, reports}:
       do IO<Unit>:
+        Errors.write_error_log("played cache", cause)
         Poll<&1, &1, Result<&1, &1, Playback.Report, Unit>, Playback.Report> <- Chan.try_send(Playback.Report, reports, Playback.Warning{"Played cache: " ++ cause}, 0)
         return Unit{}
 
@@ -152,7 +152,12 @@ def decode_job(source: Source, start: U32, initial: Playback.Settings, port: Pla
     Result<&1, &1, Playback.Report, Unit> <- Chan.send(Playback.Report, reports, result)
     Chan.close(Playback.Report, reports)
 
-def segment(track: Music.Track, dir: Maybe<&2, String>, +source: Source, start: U32, initial: Playback.Settings, +carry: Chan(U32), +port: Playback.Port) -> IO(Playback.Report):
+def playback_area(track: Music.Track) -> String:
+  match track:
+    case Music.Track{Music.TrackId{id}, _, _, _, _, _}:
+      "playback track " ++ id
+
+def segment(+track: Music.Track, dir: Maybe<&2, String>, +source: Source, start: U32, initial: Playback.Settings, +carry: Chan(U32), +port: Playback.Port) -> IO(Playback.Report):
   match port:
     case Playback.Port{cancel, settings, _}:
       do IO<Playback.Report>:
@@ -161,19 +166,26 @@ def segment(track: Music.Track, dir: Maybe<&2, String>, +source: Source, start: 
         +input : Chan(Playback.Report) <- Chan.new(Playback.Report, 4)
         IO.spawn(Unit, decode_job(source, start, initial, Playback.Port{cancel, settings, input}, input))
         first : Maybe<Playback.Report> <- Chan.recv(Playback.Report, input)
-        monitor(10000000n, first, prior, Listening{track, dir, source, prior, carry}, input, port)
+        +result : Playback.Report <- monitor(10000000n, first, prior, Listening{track, dir, source, prior, carry}, input, port)
+        Errors.playback_fault(playback_area(track), result)
+        return result
 
-def resolved(result: Result<&2, &2, String, Music.Source>) -> Source:
-  match result:
-    case Done{source}:
-      RemoteMedia{source}
-    case Fail{cause}:
-      Unavailable{cause}
+def stream_ready(stopped: Bool, result: AudioSource.Resolution(), track: Music.Track, dir: Maybe<&2, String>, start: U32, initial: Playback.Settings, carry: Chan(U32), port: Playback.Port) -> IO(Playback.Report):
+  match stopped result:
+    case True{} _:
+      IO.pure(Playback.Report, Playback.Cancelled{})
+    case False{} Fail{cause}:
+      IO.pure(Playback.Report, Playback.Fault{cause})
+    case False{} Done{source}:
+      segment(track, dir, RemoteMedia{source}, start, initial, carry, port)
 
-def stream(+track: Music.Track, dir: Maybe<&2, String>, start: U32, initial: Playback.Settings, carry: Chan(U32), port: Playback.Port) -> IO(Playback.Report):
-  do IO<Playback.Report>:
-    result : Result<&2, &2, String, Music.Source> <- Music.resolve(Library.track_id(track))
-    segment(track, dir, resolved(result), start, initial, carry, port)
+def stream(+track: Music.Track, dir: Maybe<&2, String>, start: U32, initial: Playback.Settings, carry: Chan(U32), +port: Playback.Port) -> IO(Playback.Report):
+  match port:
+    case Playback.Port{cancel, _, _}:
+      do IO<Playback.Report>:
+        result : AudioSource.Resolution() <- AudioSource.resolve(Library.track_id(track), cancel)
+        stopped : Bool <- Decoder.stop_requested(port, 0)
+        stream_ready(stopped, result, track, dir, start, initial, carry, port)
 
 def use_cache(result: Result<&2, &2, String, String>, track: Music.Track, dir: String, start: U32, initial: Playback.Settings, carry: Chan(U32), +port: Playback.Port) -> IO(Playback.Report):
   match result:

@@ -115,11 +115,11 @@ def stream(listener: Listener, +bytes: List<&2, U32>, fail_again: Bool, done: Ch
     finished : Listener <- serve(second, cut, size, tail_bytes(fail_again, List.drop(&2, U32, bytes, cut)))
     complete(finished, done)
 
-def refuse_request(request: Request) -> IO(Unit):
+def empty_response(request: Request, status: String) -> IO(Unit):
   match request:
     case Request{socket, _, True{}}:
       do IO<Unit>:
-        reply : Socket & Result<&1, &1, (U32 & String) & List<&2, U32>, Unit> <- TCP.send(socket, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        reply : Socket & Result<&1, &1, (U32 & String) & List<&2, U32>, Unit> <- TCP.send(socket, "HTTP/1.1 " ++ status ++ "\r\nContent-Length: 0\r\nConnection: close\r\nRetry-After: 1\r\n\r\n")
         finished : Socket <- sent(reply)
         Socket.close(finished)
     case Request{socket, _, False{}}:
@@ -135,8 +135,29 @@ def refuse(connection: Listener & Socket, done: Chan(Unit)) -> IO(Unit):
   (listener, socket) = connection
   do IO<Unit>:
     request : Request <- headers(8n, Request{socket, "", False{}})
-    refuse_request(request)
+    empty_response(request, "403 Forbidden")
     complete(listener, done)
+
+def unavailable(connection: Listener & Socket) -> IO(Listener):
+  (listener, socket) = connection
+  do IO<Listener>:
+    request : Request <- headers(8n, Request{socket, "", False{}})
+    empty_response(request, "503 Service Unavailable")
+    return listener
+
+def outage(remaining: Nat, listener: Listener, +bytes: List<&2, U32>, done: Chan(Unit)) -> IO(Unit):
+  match remaining:
+    case 0n:
+      do IO<Unit>:
+        +size : Nat = List.length(&2, U32, bytes)
+        connection : Listener & Socket <- accept(listener)
+        final : Listener <- serve(connection, 0n, size, bytes)
+        complete(final, done)
+    case 1n+left:
+      do IO<Unit>:
+        connection : Listener & Socket <- accept(listener)
+        pending : Listener <- unavailable(connection)
+        outage(left, pending, bytes, done)
 
 def joined(result: Poll<&1, &1, Maybe<&1, Unit>, Unit>) -> IO(Unit):
   match result:
@@ -251,11 +272,14 @@ def remote(port: U32) -> Decoder.Input:
 type Response is Data:
   Media{bytes: List<&2, U32>, fail_again: Bool}
   Forbidden{}
+  Outage{bytes: List<&2, U32>}
 
 def serve_response(response: Response, listener: Listener, done: Chan(Unit)) -> IO(Unit):
   match response:
     case Media{bytes, fail_again}:
       stream(listener, bytes, fail_again, done)
+    case Outage{bytes}:
+      outage(5n, listener, bytes, done)
     case Forbidden{}:
       do IO<Unit>:
         connection : Listener & Socket <- accept(listener)
@@ -289,6 +313,15 @@ def require_refusal(result: Decode) -> IO(Unit):
     case _:
       IO.die(Unit, 1, "HTTP refusal did not fail before returning PCM.")
 
+def verify_outage(result: Decode) -> IO(Unit):
+  match result:
+    case End{_, frames}:
+      compare(U32.is_eq(frames, 24000), "Recovering from HTTP 503 lost audio.")
+    case Failed{_, cause}:
+      IO.die(Unit, 1, "Decoder did not recover after five HTTP 503 responses: " ++ cause)
+    case _:
+      IO.die(Unit, 1, "Decoder did not finish after recovering from an outage.")
+
 def run(scratch: String) -> IO(Unit):
   do IO<Unit>:
     +wav : String = scratch ++ "/signal.wav"
@@ -303,9 +336,11 @@ def run(scratch: String) -> IO(Unit):
     match_output(baseline, actual, sought)
     failed : Decode <- connect(Media{bytes, True{}})
     require_midstream_error(failed)
+    recovered : Decode <- connect(Outage{bytes})
+    verify_outage(recovered)
     denied : Decode <- connect(Forbidden{})
     require_refusal(denied)
-    IO.print("Linked FFmpeg preserved PCM across a reconnect and returned the exact seek suffix. It reported a second interruption and HTTP 403 without exposing the signed URL.")
+    IO.print("Linked FFmpeg preserved PCM across a reconnect, returned the exact seek suffix, and recovered after five HTTP 503 responses. It reported exhausted reconnects and HTTP 403 without exposing the signed URL.")
 
 def args(values: List<String>) -> IO(Unit):
   match values:

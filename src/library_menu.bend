@@ -1,4 +1,5 @@
 import Base
+import ./drift_import.bend as Drift
 import ./keys.bend as Keys
 import ./library.bend as Library
 import ./library_store.bend as Store
@@ -15,7 +16,7 @@ type Menu is Data:
   Menu{directory: String, data: Library.Library, focused: Bool, selected: Nat, first: Nat, editor: Editor}
 
 type Reply is Data:
-  Reply{menu: Menu, opened: Maybe<&2, Library.Target>, notice: String}
+  Reply{menu: Menu, opened: Maybe<&2, Library.Target>, notice: String, error_area: Maybe<&2, String>}
 
 type Snapshot is Data:
   Snapshot{names: List<&2, String>, focused: Bool, selected: Nat, first: Nat, prompt: String}
@@ -130,28 +131,52 @@ def target(+menu: Menu) -> Library.Target:
       custom_or_recent(highlighted(menu))
 
 def report(menu: Menu, notice: String) -> IO(Reply):
-  IO.pure(Reply, Reply{menu, None{}, notice})
+  IO.pure(Reply, Reply{menu, None{}, notice, None{}})
 
-def released(warning: String, message: String, empty: Bool) -> String:
-  match empty:
-    case True{}:
-      message
-    case False{}:
-      warning
+def report_error(area: String, menu: Menu, cause: String) -> IO(Reply):
+  IO.pure(Reply, Reply{menu, None{}, cause, Some{area}})
 
-def persisted(result: Store.Commit, menu: Menu, message: String) -> Reply:
+def saved_notice(warning: String, menu: Menu, message: String) -> IO(Reply):
+  match warning:
+    case "":
+      report(menu, message)
+    case cause:
+      report_error("library", menu, cause)
+
+def persisted(result: Store.Commit, menu: Menu, message: String, editor: Editor) -> IO(Reply):
   match result menu:
-    case Store.Saved{db, +warning} Menu{dir, _, active, index, first, _}:
-      Reply{Menu{dir, db, active, index, first, MenuIdle{}}, None{}, released(warning, message, String.is_empty(warning))}
+    case Store.Saved{db, warning} Menu{dir, _, active, index, first, _}:
+      saved_notice(warning, Menu{dir, db, active, index, first, editor}, message)
     case Store.SaveFailed{cause} current:
-      Reply{current, None{}, "Library: " ++ cause}
+      report_error("library", current, "Library: " ++ cause)
 
 def perform(edit: Library.Command, +menu: Menu, message: String) -> IO(Reply):
   match menu:
     case Menu{dir, _, _, _, _, _}:
       do IO<Reply>:
         result : Store.Commit <- Store.update(dir, edit)
-        return persisted(result, menu, message)
+        persisted(result, menu, message, MenuIdle{})
+
+def save_copy(result: Result<&2, &2, String, List<&2, Music.Track>>, title: String, +menu: Menu) -> IO(Reply):
+  match result menu:
+    case Done{tracks} Menu{dir, _, _, _, _, editor}:
+      do IO<Reply>:
+        saved : Store.Commit <- Store.update(dir, Library.CopyPlaylist{title, tracks})
+        persisted(saved, menu, "Playlist saved to Library.", editor)
+    case Fail{cause} _:
+      report_error("playlist copy", menu, "Could not save playlist: " ++ cause)
+
+def import_command(result: Result<&2, &2, String, Library.Command>, menu: Menu) -> IO(Reply):
+  match result:
+    case Done{command}:
+      perform(command, menu, "Drift playlists imported.")
+    case Fail{cause}:
+      report_error("drift import", menu, cause)
+
+def import_drift(menu: Menu) -> IO(Reply):
+  do IO<Reply>:
+    result : Result<&2, &2, String, Library.Command> <- Drift.read()
+    import_command(result, menu)
 
 def change_editor(menu: Menu, editor: Editor) -> Menu:
   match menu:
@@ -207,7 +232,7 @@ def key_press(+key: Keys.Key, +menu: Menu, visible: Nat) -> IO(Reply):
     case _ Menu{_, _, _, _, _, ConfirmDelete{_, _}}:
       report(menu, "")
     case Keys.Enter{} _:
-      IO.pure(Reply, Reply{focus(menu, False{}), Some{target(menu)}, ""})
+      IO.pure(Reply, Reply{focus(menu, False{}), Some{target(menu)}, "", None{}})
     case Keys.Character{'n'} _:
       report(change_editor(menu, NameNew{""}), "")
     case Keys.Character{'r'} _:

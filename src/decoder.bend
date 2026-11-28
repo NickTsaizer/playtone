@@ -122,11 +122,11 @@ def finish_segment(reader: Reader, audio: Audio, feed: Feed, report: Playback.Re
 def drain(fuel: Nat, stopped: Bool, depth: Depth, +submitted: U32, +port: Playback.Port) -> IO(Pump):
   match fuel stopped depth:
     case _ True{} current:
-      finish_measured(current, submitted, Playback.Ended{}, port)
+      finish_measured(current, submitted, Playback.Cancelled{}, port)
     case _ False{} Depth{audio, 0}:
       do IO<Pump>:
-        Bool <- stop_requested(port, 50)
-        finish_measured(Depth{audio, 0}, submitted, Playback.Ended{}, port)
+        cancel : Bool <- stop_requested(port, 50)
+        finish_measured(Depth{audio, 0}, submitted, Bool.pick(Playback.Report, cancel, Playback.Cancelled{}, Playback.Ended{}), port)
     case 0n False{} current:
       finish_measured(current, submitted, Playback.Fault{"Audio ring did not empty."}, port)
     case 1n+next False{} Depth{audio, _}:
@@ -159,7 +159,7 @@ def after_write(pair: Audio & U32, reader: Reader, feed: Feed) -> Pump:
 def received(stop: Bool, reader: Reader, result: Result<&1, &1, U32 & String, Maybe<&2, Block>>, audio: Audio, feed: Feed, +port: Playback.Port) -> IO(Pump):
   match stop result feed:
     case True{} _ current:
-      finish_segment(reader, audio, current, Playback.Ended{}, port)
+      finish_segment(reader, audio, current, Playback.Cancelled{}, port)
     case False{} Fail{(_, cause)} current:
       finish_segment(reader, audio, current, Playback.Fault{cause}, port)
     case False{} Done{None{}} Feed{_, _, +submitted, _}:
@@ -206,7 +206,7 @@ def service_depth(depth: Depth, reader: Reader, feed: Feed, +current: Playback.S
 def pump_step(stop: Bool, reader: Reader, audio: Audio, +feed: Feed, +port: Playback.Port) -> IO(Pump):
   match stop feed:
     case True{} current:
-      finish_segment(reader, audio, current, Playback.Ended{}, port)
+      finish_segment(reader, audio, current, Playback.Cancelled{}, port)
     case False{} Feed{_, current, _, _}:
       do IO<Pump>:
         next : Playback.Settings <- settings(port, current)
@@ -245,9 +245,9 @@ def opened(stop: Bool, result: Result<&1, &1, U32 & String, Reader>, initial: Pl
     case True{} Done{reader}:
       do IO<Playback.Report>:
         close_input(reader)
-        return Playback.Ended{}
+        return Playback.Cancelled{}
     case True{} Fail{_}:
-      IO.pure(Playback.Report, Playback.Ended{})
+      IO.pure(Playback.Report, Playback.Cancelled{})
     case False{} Fail{(_, cause)}:
       IO.pure(Playback.Report, Playback.Fault{cause})
     case False{} Done{reader}:

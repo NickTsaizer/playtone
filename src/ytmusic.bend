@@ -76,17 +76,3 @@ def first_line(lines: List<&2, String>) -> String:
       String.take(line, 250n)
     case Nil{}:
       "no error details"
-
-def resolved(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> Result<&2, &2, String, Source>:
-  match result:
-    case Done{(0, (out, _))}:
-      source_lines(String.lines(String.trim_end(out)))
-    case Done{(status, (_, err))}:
-      Fail{"yt-dlp could not resolve audio (exit " ++ U32.show(status) ++ "): " ++ first_line(String.lines(String.trim(err)))}
-    case Fail{(_, cause)}:
-      Fail{"Could not run yt-dlp: " ++ cause}
-
-def resolve(id: TrackId) -> IO(Result<&2, &2, String, Source>):
-  do IO<Result<&2, &2, String, Source>>:
-    result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("yt-dlp", ["--ignore-config", "--no-warnings", "--no-playlist", "--socket-timeout", "7", "--retries", "0", "--extractor-retries", "0", "-f", "bestaudio[protocol=https]", "--print", "%(url)s", "--print", "%(http_headers.User-Agent)s", "--print", "%(available_at|0)s", "--", watch_url(id)], "", 65536, 20000)
-    return resolved(result)

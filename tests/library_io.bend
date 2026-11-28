@@ -1,6 +1,7 @@
 import Base
 import ../src/library.bend as Library
 import ../src/library_store.bend as Store
+import ../src/ytmusic.bend as Music
 
 def require_command(result: Result<&2, &2, String, String>) -> IO(Unit):
   match result:
@@ -81,6 +82,13 @@ def suite(+scratch: String) -> IO(Unit):
     verify_reload(previous)
     removed : Result<&2, &2, String, String> <- Store.command("/usr/bin/rmdir", ["--", lock])
     require_command(removed)
+
+    +invalid : Music.Track = Music.Track{Music.TrackId{"bad-id"}, "Broken", "", None{}, None{}, None{}}
+    rejected_import : Store.Commit <- Store.update(normal, Library.ImportPlaylists{[Library.ImportedPlaylist{"Must not persist", []}, Library.ImportedFavorites{[invalid]}]})
+    expect_failed(rejected_import)
+    verify_file(Store.file_name(normal), Store.encode(Library.Library{2, [], [Library.Playlist{1, "Mixtape", []}]}))
+    after_import : Result<&2, &2, String, Library.Library> <- Store.load(normal)
+    verify_reload(after_import)
 
     +corrupt : String = scratch ++ "/corrupt"
     made_corrupt : Result<&2, &2, String, String> <- Store.command("/usr/bin/mkdir", ["--", corrupt])

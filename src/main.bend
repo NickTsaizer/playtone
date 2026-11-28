@@ -1,12 +1,15 @@
 import Base
 import ./audio.bend as Sink
 import ./catalog.bend as Catalog
+import ./catalog_io.bend as CatalogIO
 import ./decoder.bend as Decoder
+import ./errors.bend as Errors
 import ./music_player.bend as MusicPlayer
 import ./played_cache.bend as Cache
 import ./playback.bend as Playback
 import ./safe_text.bend as Text
 import ./terminal.bend as Terminal
+import ./terminal_io.bend as TerminalIO
 import ./tone.bend as Tone
 import ./tty_probe.bend as Probe
 import ./tui.bend as Tui
@@ -153,12 +156,15 @@ def input_loop(fuel: Nat, input: Maybe<File>, lines: List<&2, String>, +bus: Cha
 
 def open_tone(result: Result<&1, &1, U32 & String, Audio>, +generation: Nat, cancel: Chan(Unit), +bus: Chan(Inbox)) -> IO(Unit):
   match result:
-    case Fail{(_, cause)}:
-      publish(bus, AudioReport{generation, "test tone", Playback.Fault{cause}})
+    case Fail{(_, +cause)}:
+      do IO<Unit>:
+        Errors.write_error_log("test tone", cause)
+        publish(bus, AudioReport{generation, "test tone", Playback.Fault{cause}})
     case Done{audio}:
       do IO<Unit>:
         publish(bus, AudioReport{generation, "test tone", Playback.Loaded{}})
-        report : Playback.Report <- Tone.play(audio, cancel)
+        +report : Playback.Report <- Tone.play(audio, cancel)
+        Errors.playback_fault("test tone", report)
         publish(bus, AudioReport{generation, "test tone", report})
 
 def run_tone(generation: Nat, cancel: Chan(Unit), bus: Chan(Inbox)) -> IO(Unit):
@@ -180,7 +186,10 @@ def stream(source: Source, cancel: Chan(Unit), reports: Chan(Playback.Report)) -
     case MusicTrack{id}:
       MusicPlayer.play_id(id, Playback.Port{cancel, None{}, reports})
     case LocalFile{path}:
-      Decoder.play(Decoder.Local{path, 0}, Playback.Settings{False{}, 100}, Playback.Port{cancel, None{}, reports})
+      do IO<Playback.Report>:
+        +report : Playback.Report <- Decoder.play(Decoder.Local{path, 0}, Playback.Settings{False{}, 100}, Playback.Port{cancel, None{}, reports})
+        Errors.playback_fault("local audio", report)
+        return report
     case TestTone{}:
       IO.pure(Playback.Report, Playback.Fault{"Test tone has no media decoder."})
 
@@ -241,14 +250,14 @@ def close_session(output: File, cancel: Maybe<&2, Chan(Unit)>, bus: Chan(Inbox))
 
 def status(output: File, state: Playback.State, cancel: Maybe<&2, Chan(Unit)>, text: String) -> IO(Screen):
   do IO<Screen>:
-    file : File <- Terminal.write(output, text)
+    file : File <- TerminalIO.write(output, text)
     return Live{file, state, cancel}
 
 def start_source(state: Playback.State, +source: Source, output: File, bus: Chan(Inbox)) -> IO(Screen):
   match state:
     case Playback.State{+generation, phase}:
       do IO<Screen>:
-        file : File <- Terminal.write(output, "Sound: loading " ++ source_title(source) ++ ".\n")
+        file : File <- TerminalIO.write(output, "Sound: loading " ++ source_title(source) ++ ".\n")
         +cancel : Chan(Unit) <- Chan.new(Unit, 1)
         IO.spawn(Unit, run_source(source, generation, cancel, bus))
         return Live{file, Playback.State{generation, phase}, Some{cancel}}
@@ -268,7 +277,7 @@ def after_finish(once: Bool, failure: Maybe<&2, String>, state: Playback.State, 
         IO.die(Screen, 1, "Sound: " ++ Text.sanitize(cause))
     case True{} None{}:
       do IO<Screen>:
-        file : File <- Terminal.write(output, "Sound: finished.\n")
+        file : File <- TerminalIO.write(output, "Sound: finished.\n")
         close_session(file, None{}, bus)
         return Exited{}
     case False{} Some{cause}:
@@ -328,7 +337,7 @@ def handle(event: Maybe<Inbox>, +state: Playback.State, output: File, cancel: Ma
     case Some{InputFault{code, cause}}:
       do IO<Screen>:
         close_session(output, cancel, bus)
-        IO.die(Screen, code, "Terminal input: " ++ cause)
+        Errors.die(Screen, "line input", code, "Terminal input: " ++ cause)
     case _:
       do IO<Screen>:
         close_session(output, cancel, bus)
@@ -375,7 +384,7 @@ def search_lines(result: Catalog.Search) -> String:
 
 def run_search(query: String, generation: Nat, family: Catalog.AddressFamily, bus: Chan(Inbox)) -> IO(Unit):
   do IO<Unit>:
-    result : Catalog.Search <- Catalog.search(query, family)
+    result : Catalog.Search <- CatalogIO.search(query, family)
     publish(bus, SearchReport{generation, result})
 
 def present_search(result: Maybe<&2, Catalog.Search>, lookup: Catalog.Lookup, received: Nat, state: Playback.State, output: File, cancel: Maybe<&2, Chan(Unit)>) -> IO(Loop):
@@ -417,7 +426,7 @@ def session_loop(fuel: Nat, loop: Loop, +once: Bool, +family: Catalog.AddressFam
     case 0n Loop{Live{output, _, cancel}, _}:
       do IO<Unit>:
         close_session(output, cancel, bus)
-        IO.die(Unit, 2, "Prototype event limit reached.")
+        Errors.die(Unit, "line session", 2, "Prototype event limit reached.")
     case 1n+next Loop{Live{output, state, cancel}, lookup}:
       do IO<Unit>:
         event : Maybe<Inbox> <- Chan.recv(Inbox, bus)
@@ -428,7 +437,7 @@ def start_interactive(result: Probe.Probe, mode: Terminal.Mode, bus: Chan(Inbox)
   match result:
     case Probe.Probed{input, output, palette, default_bg, typed}:
       do IO<Screen>:
-        file : File <- Terminal.write(output, Terminal.splash(mode, palette, default_bg))
+        file : File <- TerminalIO.write(output, Terminal.splash(mode, palette, default_bg))
         IO.spawn(Unit, input_loop(4096n, Some{input}, String.lines(typed), bus))
         return Live{file, Playback.State{0n, Playback.Idle{}}, None{}}
 
@@ -438,7 +447,7 @@ def start(source: Maybe<&2, Source>, +mode: Terminal.Mode, output: File, +bus: C
       on_play(Playback.State{0n, Playback.Idle{}}, None{}, value, output, bus)
     case None{}:
       do IO<Screen>:
-        input : File <- Terminal.open_stream("/dev/stdin", "r", "input")
+        input : File <- TerminalIO.open_stream("/dev/stdin", "r", "input")
         result : Probe.Probe <- Probe.run(mode, input, output)
         start_interactive(result, mode, bus)
 
@@ -458,7 +467,7 @@ def startup_family(once: Bool) -> IO(Catalog.AddressFamily):
 
 def run(+source: Maybe<&2, Source>, mode: Terminal.Mode) -> IO(Unit):
   do IO<Unit>:
-    output : File <- Terminal.open_stream("/dev/stdout", "a", "output")
+    output : File <- TerminalIO.open_stream("/dev/stdout", "a", "output")
     +bus : Chan(Inbox) <- Chan.new(Inbox, 16)
     +once : Bool = one_shot(source)
     family : Catalog.AddressFamily <- startup_family(once)
@@ -467,6 +476,11 @@ def run(+source: Maybe<&2, Source>, mode: Terminal.Mode) -> IO(Unit):
 
 def usage() -> String:
   "Usage: playtone [--plain | --ansi | --truecolor | --tone | --play-id TRACK_ID | --play-file FILE | --search QUERY | --help]\nWith no arguments, open fullscreen."
+
+def invalid_options() -> IO(Unit):
+  do IO<Unit>:
+    Errors.write_error_log("arguments", "Invalid command-line arguments.")
+    IO.die(Unit, 2, usage())
 
 def run_option(arg: String) -> IO(Unit):
   match arg:
@@ -481,14 +495,14 @@ def run_option(arg: String) -> IO(Unit):
     case "--help":
       IO.print(usage())
     case _:
-      IO.die(Unit, 2, usage())
+      invalid_options()
 
 def play_id(id: Maybe<&2, Music.TrackId>) -> IO(Unit):
   match id:
     case Some{value}:
       run(Some{MusicTrack{value}}, Terminal.Plain{})
     case None{}:
-      IO.die(Unit, 2, "Expected an 11-character YouTube Music track ID.")
+      Errors.die(Unit, "arguments", 2, "Expected an 11-character YouTube Music track ID.")
 
 def print_search(result: Catalog.Search) -> IO(Unit):
   match result:
@@ -500,7 +514,7 @@ def print_search(result: Catalog.Search) -> IO(Unit):
 def search_once(query: String) -> IO(Unit):
   do IO<Unit>:
     family : Catalog.AddressFamily <- Catalog.probe_ipv6()
-    result : Catalog.Search <- Catalog.search(String.trim(query), family)
+    result : Catalog.Search <- CatalogIO.search(String.trim(query), family)
     print_search(result)
 
 def with_argument(id: Bool, file: Bool, search: Bool, value: String) -> IO(Unit):
@@ -512,7 +526,7 @@ def with_argument(id: Bool, file: Bool, search: Bool, value: String) -> IO(Unit)
     case _ _ True{}:
       search_once(value)
     case _ _ _:
-      IO.die(Unit, 2, usage())
+      invalid_options()
 
 def options(args: List<String>) -> IO(Unit):
   match args:
@@ -523,7 +537,7 @@ def options(args: List<String>) -> IO(Unit):
     case _ <> +arg <> value <> Nil{}:
       with_argument(String.eq(arg, "--play-id"), String.eq(arg, "--play-file"), String.eq(arg, "--search"), value)
     case _:
-      IO.die(Unit, 2, usage())
+      invalid_options()
 
 def main() -> IO(Unit):
   do IO<Unit>:

@@ -1,6 +1,7 @@
 import Base
 import ./duration.bend as Duration
 import ./json.bend as Json
+import ./network_retry.bend as Retry
 import ./safe_text.bend as Text
 import ./ytmusic.bend as Music
 
@@ -441,7 +442,7 @@ def endpoint(request: Request) -> String:
       "search"
 
 def request_args(request: Request) -> List<String>:
-  ["--silent", "--show-error", "--fail", "--max-time", "10", "--header", "Content-Type: application/json", "--header", "Origin: " ++ origin(), "--header", "Referer: " ++ origin() ++ "/", "--header", "Cookie: SOCS=CAI", "--data-binary", "@-", origin() ++ "/youtubei/v1/" ++ endpoint(request) ++ "?prettyPrint=false"]
+  ["--silent", "--show-error", "--fail", "--write-out", "%{stderr}playtone-http:%{http_code}", "--max-time", "10", "--header", "Content-Type: application/json", "--header", "Origin: " ++ origin(), "--header", "Referer: " ++ origin() ++ "/", "--header", "Cookie: SOCS=CAI", "--data-binary", "@-", origin() ++ "/youtubei/v1/" ++ endpoint(request) ++ "?prettyPrint=false"]
 
 def search_args(family: AddressFamily, request: Request) -> List<String>:
   match family:
@@ -480,24 +481,70 @@ def capture_limit(request: Request) -> U32:
     case _:
       1000000
 
-def curl(family: AddressFamily, +request: Request, version: String) -> IO(Result<&1, &1, U32 & String, U32 & (String & String)>):
-  Process.run("curl", search_args(family, request), request_body(request, version), capture_limit(request), 11000)
+type CurlReply is Data:
+  Received{status: U32, body: String, error: String}
+  RunFailed{code: U32, cause: String}
+
+def curl_reply(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> CurlReply:
+  match result:
+    case Done{(status, (body, error))}:
+      Received{status, body, error}
+    case Fail{(code, cause)}:
+      RunFailed{code, cause}
+
+def curl(family: AddressFamily, +request: Request, version: String) -> IO(CurlReply):
+  do IO<CurlReply>:
+    result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("curl", search_args(family, request), request_body(request, version), capture_limit(request), 11000)
+    return curl_reply(result)
+
+def transport_retry(status: U32, +error: String) -> Bool:
+  match status:
+    case 5:
+      True{}
+    case 6:
+      True{}
+    case 7:
+      True{}
+    case 18:
+      True{}
+    case 28:
+      True{}
+    case 35:
+      String.contains(error, "unexpected eof while reading") || String.contains(error, "Connection reset")
+    case 52:
+      True{}
+    case 55:
+      True{}
+    case 56:
+      True{}
+    case 92:
+      True{}
+    case _:
+      False{}
 
 def retry_ipv4(family: AddressFamily, status: U32, error: String) -> Bool:
-  match family status:
-    case Ipv6{} 6:
+  match family:
+    case Ipv6{}:
+      transport_retry(status, error)
+    case Ipv4{}:
+      False{}
+
+def http_status(marker: Maybe<&2, String>) -> U32:
+  match marker:
+    case Some{+line}:
+      Bool.pick(U32, String.starts_with(line, "playtone-http:"), Maybe.default(&2, U32, U32.read(String.drop(line, 14n)), 0), 0)
+    case None{}:
+      0
+
+def request_retry(result: CurlReply) -> Bool:
+  match result:
+    case Received{22, _, error}:
+      Retry.http_retry(http_status(List.last(&2, String, String.lines(String.trim_end(error)))))
+    case Received{status, _, error}:
+      transport_retry(status, error)
+    case RunFailed{110, _}:
       True{}
-    case Ipv6{} 7:
-      True{}
-    case Ipv6{} 28:
-      True{}
-    case Ipv6{} 35:
-      String.contains(error, "unexpected eof while reading")
-    case Ipv6{} 52:
-      True{}
-    case Ipv6{} 56:
-      True{}
-    case _ _:
+    case _:
       False{}
 
 def curl_error(request: Request, status: U32, err: String) -> String:
@@ -511,13 +558,13 @@ def capture_failure(code: U32, cause: String, +request: Request) -> Search:
     case _:
       SearchFailed{"Could not run curl: " ++ cause}
 
-def reply(result: Result<&1, &1, U32 & String, U32 & (String & String)>, +request: Request) -> Search:
+def reply(result: CurlReply, +request: Request) -> Search:
   match result:
-    case Done{(0, (out, _))}:
+    case Received{0, out, _}:
       parse(request, out)
-    case Done{(status, (_, err))}:
+    case Received{status, _, err}:
       SearchFailed{curl_error(request, status, err)}
-    case Fail{(code, cause)}:
+    case RunFailed{code, cause}:
       capture_failure(code, cause, request)
 
 def retried(result: Search, primary: String) -> Search:
@@ -531,33 +578,46 @@ def retried(result: Search, primary: String) -> Search:
     case already_noted:
       already_noted
 
-def retry_if(retry: Bool, +request: Request, version: String, primary: String) -> IO(Search):
-  match retry:
-    case True{}:
+def switched(result: CurlReply, family: AddressFamily) -> Bool:
+  match result family:
+    case Received{status, _, error} _:
+      retry_ipv4(family, status, error)
+    case RunFailed{110, _} Ipv6{}:
+      True{}
+    case _ _:
+      False{}
+
+def primary_error(result: Search, fallback: Bool, previous: Maybe<&2, String>) -> Maybe<&2, String>:
+  match result fallback:
+    case SearchFailed{cause} True{}:
+      Some{cause}
+    case _ _:
+      previous
+
+def report_attempt(primary: Maybe<&2, String>, result: Search) -> Search:
+  match primary:
+    case Some{cause}:
+      retried(result, cause)
+    case None{}:
+      result
+
+def attempts(remaining: Nat, retry: Bool, +result: CurlReply, +pause: U32, +request: Request, +family: AddressFamily, +version: String, +primary: Maybe<&2, String>) -> IO(Search):
+  match remaining retry:
+    case 1n+left True{}:
       do IO<Search>:
-        result : Result<&1, &1, U32 & String, U32 & (String & String)> <- curl(Ipv4{}, request, version)
-        return retried(reply(result, request), primary)
-    case False{}:
-      IO.pure(Search, SearchFailed{primary})
-
-def first_status(status: U32, out: String, +err: String, +request: Request, version: String, family: AddressFamily) -> IO(Search):
-  match status:
-    case 0:
-      IO.pure(Search, parse(request, out))
-    case +code:
-      retry_if(retry_ipv4(family, code, err), request, version, curl_error(request, code, err))
-
-def first_reply(result: Result<&1, &1, U32 & String, U32 & (String & String)>, request: Request, version: String, family: AddressFamily) -> IO(Search):
-  match result:
-    case Done{(status, (out, err))}:
-      first_status(status, out, err, request, version, family)
-    case Fail{(code, cause)}:
-      IO.pure(Search, capture_failure(code, cause, request))
+        +fallback : Bool = switched(result, family)
+        +address : AddressFamily = Bool.pick(AddressFamily, fallback, Ipv4{}, family)
+        prior : Maybe<&2, String> = primary_error(reply(result, request), fallback, primary)
+        IO.sleep(pause)
+        +next : CurlReply <- curl(address, request, version)
+        attempts(left, request_retry(next), next, (pause + Retry.delay_step() : U32), request, address, version, prior)
+    case _ _:
+      IO.pure(Search, report_attempt(primary, reply(result, request)))
 
 def fetch(+request: Request, +family: AddressFamily, +version: String) -> IO(Search):
   do IO<Search>:
-    result : Result<&1, &1, U32 & String, U32 & (String & String)> <- curl(family, request, version)
-    first_reply(result, request, version, family)
+    +result : CurlReply <- curl(family, request, version)
+    attempts(Retry.count(), request_retry(result), result, Retry.delay_step(), request, family, version, None{})
 
 def query_limit() -> Nat:
   200n
@@ -601,12 +661,6 @@ def load_if(valid: Bool, request: Request, family: AddressFamily) -> IO(Search):
     case False{}:
       IO.pure(Search, invalid_query())
 
-def load(+request: Request, family: AddressFamily) -> IO(Search):
-  load_if(valid_request(request), request, family)
-
-def search(query: String, family: AddressFamily) -> IO(Search):
-  load(SearchSongs{query}, family)
-
 def album_cover_url(+url: String) -> Bool:
   artwork_url(url) && Bool.not(String.starts_with(url, "https://i.ytimg.com/"))
 
@@ -627,12 +681,6 @@ def cover_result(result: Search, id: String) -> String:
       track_cover(items, id)
     case _:
       ""
-
-def recover_cover(id: String, query: String) -> IO(String):
-  do IO<String>:
-    family : AddressFamily <- probe_ipv6()
-    found : Search <- search(String.take(String.trim(query), query_limit()), family)
-    return cover_result(found, id)
 
 def category(result: Search, label: String) -> Search:
   match result:
@@ -684,6 +732,3 @@ def full_if(valid: Bool, query: String, family: AddressFamily) -> IO(Search):
         full_with_version(clock, query, family)
     case False{}:
       IO.pure(Search, invalid_query())
-
-def full_search(+query: String, family: AddressFamily) -> IO(Search):
-  full_if(valid_query(query), query, family)

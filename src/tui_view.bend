@@ -1,4 +1,5 @@
 import Base
+import ./app_menu.bend as App
 import ./artwork.bend as Artwork
 import ./catalog.bend as Catalog
 import ./color.bend as Color
@@ -49,6 +50,8 @@ def page_heading(location: History.Location, db: Library.Library) -> String:
       Library.favorites_name()
     case History.LocalPage{Library.Custom{id}}:
       playlist_name(Library.playlist(db, id))
+    case History.RecentPage{}:
+      "History"
     case _:
       "Results"
 
@@ -109,7 +112,7 @@ def history_width() -> Nat:
   Nat.add(3n, history_margin())
 
 def top_columns(+width: Nat) -> TopColumns:
-  +navigation = Nat.add(10n, history_width())
+  +navigation = Nat.add(App.left_margin(), Nat.add(App.title_width(), history_width()))
   +field = Nat.min(Nat.sub(width, navigation), Nat.min(36n, Nat.max(15n, Nat.div(width, 3n))))
   place_search(Layout.width_mode(width), Nat.sub(width, field), field)
 
@@ -145,7 +148,8 @@ def top_segments(columns: TopColumns, header: Header, message: String, search_bg
   match columns header:
     case TopColumns{left, field, right} Header{back, forward, draft, query}:
       +black = Terminal.bg_index(0)
-      black ++ Frame.fit(Nat.sub(left, history_width()), " playtone") ++ arrow(back, "≪") ++ " " ++ arrow(forward, "≫") ++
+      +margin = App.left_margin()
+      black ++ String.repeat(" ", margin) ++ Frame.fit(Nat.sub(left, Nat.add(history_width(), margin)), App.title()) ++ arrow(back, "≪") ++ " " ++ arrow(forward, "≫") ++
         String.repeat(" ", history_margin()) ++ search_field(field, draft, query, search_bg) ++
         black ++ message_row(right, message) ++ Terminal.csi("0m")
 
@@ -202,6 +206,9 @@ def entry_is_playing(item: Catalog.Entry, playing: Maybe<&2, Music.TrackId>) -> 
     case _ _:
       False{}
 
+def playlist_icon() -> String:
+  "≅ "
+
 def entry_cells(width: Nat, item: Catalog.Entry, +playing: Bool, selected: Bool) -> String:
   match item:
     case Catalog.Song{Music.Track{_, title, artist, _, album, duration}}:
@@ -209,7 +216,7 @@ def entry_cells(width: Nat, item: Catalog.Entry, +playing: Bool, selected: Bool)
     case Catalog.Artist{_, title, _}:
       Frame.fit(width, " ♟ " ++ title)
     case Catalog.Playlist{_, title, _}:
-      Frame.fit(width, " ≅ " ++ title)
+      Frame.fit(width, " " ++ playlist_icon() ++ title)
 
 def row_style(selected: Bool, playing: Bool) -> String:
   match selected playing:
@@ -233,7 +240,7 @@ def center_cells(width: Nat, heading: String, row: Maybe<&2, Rows.Lane>, selecte
 
 def menu_label(+index: Nat, +chosen: Bool, history: Bool, name: String) -> String:
   +prefix = Bool.pick(String, chosen, " | ", "   ")
-  +icon = Bool.pick(String, history, "⟳ ", Bool.pick(String, Nat.is_eq(index, 0n), Panel.favorite_icon() ++ " ", "[P] "))
+  +icon = Bool.pick(String, history, "⟳ ", Bool.pick(String, Nat.is_eq(index, 0n), Panel.favorite_icon() ++ " ", playlist_icon()))
   prefix ++ icon ++ name
 
 def menu_cells(found: Maybe<&2, Nat>, +width: Nat, history: Bool, menu: Menu.Snapshot) -> String:
@@ -258,12 +265,12 @@ def selected_entry(view: View) -> Maybe<&2, Catalog.Entry>:
     case View{_, _, items, selected, _, _, _, _, _}:
       List.get(&2, Catalog.Entry, items, selected)
 
-def artwork_source(item: Maybe<&2, Catalog.Entry>) -> Maybe<&2, Artwork.Source>:
+def artwork_box(slot: Artwork.Slot, item: Maybe<&2, Catalog.Entry>, lookup: Bool) -> Artwork.Box:
   match item:
     case Some{Catalog.Song{track}}:
-      Some{Artwork.song_source(track)}
+      Artwork.song_box(slot, Some{track}, lookup)
     case _:
-      None{}
+      Artwork.Box{slot, None{}, ""}
 
 type Details is Data:
   Details{item: Maybe<&2, Catalog.Entry>, cover_rows: Nat, image: Bool, background: String, player_image: Bool}

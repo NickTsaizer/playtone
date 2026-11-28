@@ -44,13 +44,13 @@ law sixel_guard_does_not_shorten_the_footer:
 law stale_cover_cannot_draw_for_new_selection:
   for place: Artwork.Slot
   for pixels: String
-  {Artwork.overlay(None{}, place, Some{Artwork.Spec{Artwork.Source{"b", ""}, 0, 280, 280, 28n, 14n, 16, 0}}, Some{Artwork.CachedCover{Artwork.Spec{Artwork.Source{"", ""}, 0, 280, 280, 28n, 14n, 16, 0}, (7, pixels)}}) == Artwork.Overlay{None{}, "", ""} : Artwork.Overlay}
+  {Artwork.overlay(None{}, place, Some{Artwork.Spec{Artwork.Source{"b", ""}, 0, 280, 280, 28n, 14n, 16, 0}}, Some{Artwork.Rendered{Artwork.Spec{Artwork.Source{"", ""}, 0, 280, 280, 28n, 14n, 16, 0}, pixels}}) == Artwork.Overlay{None{}, "", ""} : Artwork.Overlay}
 
 law wide_top_bar_centers_search:
   {View.top_columns(106n) == View.TopColumns{35n, 35n, 36n} : View.TopColumns}
 
 law compact_top_bar_prioritizes_search_over_messages:
-  {View.top_columns(28n) == View.TopColumns{15n, 13n, 0n} : View.TopColumns}
+  {View.top_columns(28n) == View.TopColumns{16n, 12n, 0n} : View.TopColumns}
 
 law compact_header_sends_notices_below_search:
   for notice: String
@@ -327,7 +327,10 @@ law json_rejects_trailing_input:
   {Json.parse("{} x") == None{} : Maybe<&2, Json.Value>}
 
 law json_accepts_signed_numbers_and_keeps_delimiter:
-  {Json.parse("[-12.5e-2, true]") == Some{Json.Array{[Json.Scalar{}, Json.Scalar{}]}} : Maybe<&2, Json.Value>}
+  {Json.parse("[-12.5e-2, true]") == Some{Json.Array{[Json.Number{None{}}, Json.Boolean{}]}} : Maybe<&2, Json.Value>}
+
+law json_exposes_only_whole_unsigned_numbers:
+  {Json.parse("[162, 0.2, 4294967296, 1e2]") == Some{Json.Array{[Json.Number{Some{162}}, Json.Number{None{}}, Json.Number{None{}}, Json.Number{None{}}]}} : Maybe<&2, Json.Value>}
 
 law search_error_keeps_invalid_json_explicit:
   for request: Catalog.Request
@@ -468,7 +471,11 @@ law stopped_worker_cannot_start_playback:
   {Playback.target(False{}, True{}, Playback.Idle{}, Playback.terminal_report(Playback.Loaded{})) == Playback.Stale{} : Playback.ReportTarget}
 
 law stopped_worker_can_release_its_slot:
-  {Playback.target(False{}, True{}, Playback.Idle{}, Playback.terminal_report(Playback.Ended{})) == Playback.StoppedWorker{} : Playback.ReportTarget}
+  {Playback.target(False{}, True{}, Playback.Idle{}, Playback.terminal_report(Playback.Cancelled{})) == Playback.StoppedWorker{} : Playback.ReportTarget}
+
+law cancelled_playback_returns_to_idle:
+  for phase: Playback.Phase
+  {Playback.apply_report(phase, Playback.Cancelled{}) == Playback.Idle{} : Playback.Phase}
 
 law unrelated_worker_cannot_release_active_slot:
   for phase: Playback.Phase

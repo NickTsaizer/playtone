@@ -48,11 +48,6 @@ def fresh(probe: Probe) -> Probe:
 type Source is Data:
   Source{track: String, url: String}
 
-def song_source(track: Music.Track) -> Source:
-  match track:
-    case Music.Track{Music.TrackId{id}, _, _, url, _, _}:
-      Source{id, Maybe.default(&2, String, url, "")}
-
 def same_source(a: Source, b: Source) -> Bool:
   match a b:
     case Source{id0, url0} Source{id1, url1}:
@@ -76,20 +71,23 @@ def same_spec(a: Spec, b: Spec) -> Bool:
     case Spec{u0, k0, w0, h0, c0, r0, p0, i0} Spec{u1, k1, w1, h1, c1, r1, p1, i1}:
       same_source(u0, u1) && U32.is_eq(k0, k1) && U32.is_eq(w0, w1) && U32.is_eq(h0, h1) && Nat.is_eq(c0, c1) && Nat.is_eq(r0, r1) && U32.is_eq(p0, p1) && U32.is_eq(i0, i1)
 
-def Encoded() -> Data:
-  +Sigma<U32, _ => String>
-
-type CachedCover is Data:
-  CachedCover{spec: Spec, data: Encoded()}
-
-def Cache() -> Data:
-  List<&2, CachedCover>
+type Rendered is Data:
+  Rendered{spec: Spec, pixels: String}
 
 type Placed is Data:
   Placed{slot: Slot, spec: Spec}
 
 type Box is Data:
   Box{slot: Slot, source: Maybe<&2, Source>, lookup: String}
+
+def song_box(slot: Slot, track: Maybe<&2, Music.Track>, lookup: Bool) -> Box:
+  match track:
+    case Some{Music.Track{Music.TrackId{id}, title, artist, None{}, _, _}}:
+      Box{slot, Some{Source{id, ""}}, Bool.pick(String, lookup, title ++ " " ++ artist, "")}
+    case Some{Music.Track{Music.TrackId{id}, _, _, Some{url}, _, _}}:
+      Box{slot, Some{Source{id, url}}, ""}
+    case None{}:
+      Box{slot, None{}, ""}
 
 def erase_lines(rows: Nat, +row: Nat, +column: Nat, +erase: String) -> String:
   match rows:
@@ -126,24 +124,26 @@ def same_place(before: Maybe<&2, Placed>, place: Placed) -> Bool:
 type Overlay is Data:
   Overlay{shown: Maybe<&2, Placed>, before: String, after: String}
 
-def placement(same: Bool, old: Maybe<&2, Placed>, +place: Placed, data: String) -> Overlay:
-  match same place:
-    case True{} _:
-      Overlay{Some{place}, "", ""}
-    case False{} Placed{Slot{y, x, _, _, _}, _}:
-      Overlay{Some{place}, remove(old, False{}), Graphics.cursor(y, x) ++ data}
-
-def wanted_image(matches: Bool, +old: Maybe<&2, Placed>, +next: Placed, pixels: String) -> Overlay:
-  match matches:
-    case True{}:
-      placement(same_place(old, next), old, next, pixels)
-    case False{}:
+def replace_image(matches: Bool, old: Maybe<&2, Placed>, +next: Placed, pixels: String) -> Overlay:
+  match matches next:
+    case True{} Placed{Slot{y, x, _, _, _}, _}:
+      Overlay{Some{next}, remove(old, False{}), Graphics.cursor(y, x) ++ pixels}
+    case False{} _:
       Overlay{None{}, remove(old, False{}), ""}
 
-def overlay(old: Maybe<&2, Placed>, place: Slot, wanted: Maybe<&2, Spec>, cached: Maybe<&2, CachedCover>) -> Overlay:
-  match wanted cached:
-    case Some{+want} Some{CachedCover{have, (_, pixels)}}:
-      wanted_image(same_spec(have, want), old, Placed{place, want}, pixels)
-    case _ _:
+def place_image(same: Bool, old: Maybe<&2, Placed>, +next: Placed, result: Maybe<&2, Rendered>) -> Overlay:
+  match same next result:
+    case True{} _ _:
+      Overlay{Some{next}, "", ""}
+    case False{} Placed{_, +want} Some{Rendered{have, pixels}}:
+      replace_image(same_spec(have, want), old, next, pixels)
+    case _ _ _:
+      Overlay{None{}, remove(old, False{}), ""}
+
+def overlay(+old: Maybe<&2, Placed>, +slot: Slot, wanted: Maybe<&2, Spec>, result: Maybe<&2, Rendered>) -> Overlay:
+  match wanted:
+    case Some{+spec}:
+      place_image(same_place(old, Placed{slot, spec}), old, Placed{slot, spec}, result)
+    case None{}:
       Overlay{None{}, remove(old, False{}), ""}
 

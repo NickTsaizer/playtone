@@ -13,6 +13,10 @@ type Playlist is Data:
 type Library is Data:
   Library{next_id: U32, liked: List<&2, Music.Track>, playlists: List<&2, Playlist>}
 
+type Imported is Data:
+  ImportedFavorites{tracks: List<&2, Music.Track>}
+  ImportedPlaylist{name: String, tracks: List<&2, Music.Track>}
+
 type Command is Data:
   CreatePlaylist{name: String}
   RenamePlaylist{id: U32, name: String}
@@ -20,6 +24,8 @@ type Command is Data:
   SaveTrack{target: Target, track: Music.Track}
   ToggleLiked{track: Music.Track}
   RemoveTrack{target: Target, id: Music.TrackId}
+  ImportPlaylists{lists: List<&2, Imported>}
+  CopyPlaylist{name: String, tracks: List<&2, Music.Track>}
 
 def empty() -> Library:
   Library{1, [], []}
@@ -136,12 +142,16 @@ def total(db: Library) -> Nat:
     case Library{_, liked, items}:
       Nat.add(List.length(&2, Music.Track, liked), count_lists(items))
 
-def name_taken(items: List<&2, Playlist>, +except_id: U32, +name: String) -> Bool:
+def id_named(items: List<&2, Playlist>, +except_id: U32, +name: String) -> Maybe<&2, U32>:
   match items:
     case Nil{}:
-      False{}
-    case Playlist{id, title, _} <> rest:
-      (Bool.not(U32.is_eq(id, except_id)) && String.eq(name, title)) || name_taken(rest, except_id, name)
+      None{}
+    case Playlist{+id, title, _} <> rest:
+      +matches = Bool.not(U32.is_eq(id, except_id)) && String.eq(title, name)
+      Bool.pick(Maybe<&2, U32>, matches, Some{id}, id_named(rest, except_id, name))
+
+def name_taken(items: List<&2, Playlist>, except_id: U32, name: String) -> Bool:
+  Maybe.is_some(&2, U32, id_named(items, except_id, name))
 
 def replace_if(same: Bool, original: Playlist, replacement: Maybe<&2, Playlist>, rest: List<&2, Playlist>) -> List<&2, Playlist>:
   match same replacement:
@@ -310,6 +320,59 @@ def toggle_liked(+db: Library, +track: Music.Track) -> Result<&2, &2, String, Li
     case Library{_, liked, _}:
       toggle(has_track(liked, track_id(track)), db, track)
 
+def import_tracks(items: List<&2, Music.Track>, state: Result<&2, &2, String, Library>, +target: Target) -> Result<&2, &2, String, Library>:
+  match items state:
+    case track <> rest Done{db}:
+      import_tracks(rest, save(db, target, clean_track(track)), target)
+    case _ _:
+      state
+
+def import_custom(found: Maybe<&2, U32>, db: Library, next: U32, name: String, items: List<&2, Music.Track>) -> Result<&2, &2, String, Library>:
+  match found:
+    case Some{id}:
+      import_tracks(items, Done{db}, Custom{id})
+    case None{}:
+      import_tracks(items, create(db, name), Custom{next})
+
+def import_list(+db: Library, source: Imported) -> Result<&2, &2, String, Library>:
+  match db source:
+    case _ ImportedFavorites{items}:
+      import_tracks(items, Done{db}, Liked{})
+    case Library{next, _, lists} ImportedPlaylist{+name, items}:
+      +title = String.trim(name)
+      import_custom(id_named(lists, 0, title), db, next, title, items)
+
+def import_lists(sources: List<&2, Imported>, state: Result<&2, &2, String, Library>) -> Result<&2, &2, String, Library>:
+  match sources state:
+    case item <> rest Done{db}:
+      import_lists(rest, import_list(db, item))
+    case _ _:
+      state
+
+def reserved_or_taken(lists: List<&2, Playlist>, +name: String) -> Bool:
+  String.eq(name, favorites_name()) || name_taken(lists, 0, name)
+
+def suffixed(+base: String, index: Nat) -> String:
+  +suffix = "_" ++ Nat.show(index)
+  String.take(base, Nat.sub(60n, String.length(suffix))) ++ suffix
+
+def available_name(fuel: Nat, taken: Bool, +candidate: String, +base: String, +index: Nat, +lists: List<&2, Playlist>) -> String:
+  match fuel taken:
+    case _ False{}:
+      candidate
+    case 0n True{}:
+      ""
+    case 1n+left True{}:
+      +next = suffixed(base, index)
+      available_name(left, reserved_or_taken(lists, next), next, base, 1n+index, lists)
+
+def copy_playlist(+db: Library, +name: String, tracks: List<&2, Music.Track>) -> Result<&2, &2, String, Library>:
+  match db:
+    case Library{next, _, +lists}:
+      +base = String.trim(String.take(String.trim(Text.sanitize(name)), 60n))
+      +chosen = available_name(1n+playlist_limit(), reserved_or_taken(lists, base), base, base, 1n, lists)
+      import_tracks(tracks, create(db, chosen), Custom{next})
+
 def apply(+db: Library, command: Command) -> Result<&2, &2, String, Library>:
   match command:
     case CreatePlaylist{name}:
@@ -324,3 +387,7 @@ def apply(+db: Library, command: Command) -> Result<&2, &2, String, Library>:
       toggle_liked(db, track)
     case RemoveTrack{+target, id}:
       remove_existing(tracks(db, target), db, target, id)
+    case ImportPlaylists{lists}:
+      import_lists(lists, Done{db})
+    case CopyPlaylist{name, items}:
+      copy_playlist(db, name, items)

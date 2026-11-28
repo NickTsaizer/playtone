@@ -85,19 +85,10 @@ def cover_slot(geo: Geometry) -> Artwork.Slot:
     case Geometry{_, cols, Mouse.Span{_, controls, _}, _, _, _, _, _, _}:
       Artwork.Slot{Nat.sub(controls, 1n), 1n, cols, 5n, True{}}
 
-def cover_source(bar: Bar) -> Maybe<&2, Artwork.Source>:
+def cover_box(geo: Geometry, bar: Bar) -> Artwork.Box:
   match bar:
-    case Bar{Some{track}, _, _, _, _, _, _, _}:
-      Some{Artwork.song_source(track)}
-    case _:
-      None{}
-
-def cover_lookup(bar: Bar) -> String:
-  match bar:
-    case Bar{Some{Music.Track{_, title, artist, None{}, _, _}}, _, _, _, _, _, _, _}:
-      title ++ " " ++ artist
-    case _:
-      ""
+    case Bar{track, _, _, _, _, _, _, _}:
+      Artwork.song_box(cover_slot(geo), track, True{})
 
 def regions_for(usable: Bool, allowed: Bool, geo: Geometry, bar: Bar) -> List<&2, Mouse.Region>:
   match usable allowed geo bar:

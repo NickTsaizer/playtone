@@ -19,7 +19,7 @@ typedef struct {
   AVChannelLayout layout;
   int rate, format, stream, source_rate;
   int input_eof, codec_eof, resampler_eof;
-  bool cache_job;
+  bool cache_job, remote;
   int64_t seek_us;
   uint64_t deadline;
   int16_t *samples;
@@ -40,7 +40,7 @@ static int playtone_av_interrupted(void *opaque) {
 }
 
 static void playtone_av_deadline(PlaytoneAv *reader) {
-  reader->deadline = io_tick() + UINT64_C(6500000000);
+  reader->deadline = io_tick() + (reader->remote ? UINT64_C(63000000000) : UINT64_C(6500000000));
 }
 
 static void playtone_av_free(PlaytoneAv *reader) {
@@ -62,8 +62,9 @@ static int playtone_av_options(AVDictionary **options, const char *agent) {
   const char *const entries[][2] = {
     {"protocol_whitelist", "https,tls,tcp,httpproxy"},
     {"tls_verify", "1"}, {"rw_timeout", "6000000"}, {"user_agent", agent},
-    {"reconnect", "1"}, {"reconnect_max_retries", "1"},
-    {"reconnect_delay_max", "0"}, {"reconnect_delay_total_max", "0"}
+    {"reconnect", "1"}, {"reconnect_on_network_error", "1"},
+    {"reconnect_on_http_error", "408,429,500,502,503,504"}, {"reconnect_max_retries", "5"},
+    {"reconnect_delay_max", "15"}, {"reconnect_delay_total_max", "26"}
   };
   for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
     int rc = av_dict_set(options, entries[i][0], entries[i][1], 0);
@@ -129,6 +130,7 @@ static int playtone_av_init(PlaytoneAvOpen *request) {
 
 static void playtone_av_open_call(IoWork *w) {
   PlaytoneAvOpen *request = (void *)w->data;
+  request->reader->remote = *request->agent != '\0';
   playtone_av_deadline(request->reader);
   request->error = playtone_av_init(request);
   if (request->error < 0) playtone_av_free(request->reader);
@@ -373,6 +375,7 @@ static int pt_decode_file(PlaytoneCacheWork *work, int fd, uint32_t *length) {
   PlaytoneAv *reader = calloc(1, sizeof(*reader));
   if (!reader) return ENOMEM;
   reader->cache_job = true;
+  reader->remote = *work->agent != '\0';
   PlaytoneAvOpen request = {reader, work->source, work->agent, 0, work->rate, 0};
   playtone_av_deadline(reader);
   int rc = playtone_av_init(&request);

@@ -16,6 +16,7 @@ type Report is Data:
   Loaded{}
   Fault{message: String}
   Ended{}
+  Cancelled{}
   Progress{frames: U32}
   Warning{message: String}
 
@@ -80,6 +81,8 @@ def report_target(state: State, +received: Nat, report: Report) -> ReportTarget:
 
 def apply_report(phase: Phase, report: Report) -> Phase:
   match phase report:
+    case _ Cancelled{}:
+      Idle{}
     case Loading{} Opened{}:
       Prepared{}
     case Loading{} Loaded{}:

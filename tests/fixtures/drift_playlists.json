@@ -1,0 +1,13 @@
+{
+  "playlists": {
+    "Liked Songs": [
+      {"id": "ABCDEFGHIJK", "title": "Ливнесток", "artist": "Fixture Artist", "album": "Fixture LP", "duration": 162, "artists": ["Fixture Artist"]}
+    ],
+    "Road Mix": [
+      {"id": "LMNOPQRSTUV", "title": "Road Song", "artist": "Fixture Artist", "album": null, "duration": 185},
+      {"id": "LMNOPQRSTUV", "title": "Duplicate title", "artist": "Fixture Artist", "duration": 185},
+      {"id": "ZYXWVUTSRQP", "title": "Последняя", "artist": "Fixture Artist"}
+    ],
+    "Empty Mix": []
+  }
+}

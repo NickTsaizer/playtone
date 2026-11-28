@@ -2,20 +2,8 @@ import Base
 import ../../src/keys.bend as Keys
 import ../../src/layout.bend as Layout
 import ../../src/terminal.bend as Terminal
+import ../../src/terminal_io.bend as TerminalIO
 import ../../src/tty_session.bend as Tty
-
-type Read is Type:
-  Read{file: File, step: Keys.Step}
-  Unreadable{file: File, cause: String}
-
-def decode(result: File & Result<&1, &1, U32 & String, List<&2, U32>>, state: Keys.State) -> Read:
-  match result:
-    case (file, Done{Nil{}}):
-      Read{file, Keys.idle(state)}
-    case (file, Done{byte <> _}):
-      Read{file, Keys.feed(state, byte)}
-    case (file, Fail{(_, cause)}):
-      Unreadable{file, cause}
 
 def finished(result: Result<&2, &2, String, Unit>, code: U32) -> IO(Unit):
   match result code:
@@ -43,15 +31,8 @@ def show_size(lease: Tty.Lease) -> IO(Tty.Lease):
     case Tty.Lease{+device, saved, input, output, backgrounds}:
       do IO<Tty.Lease>:
         size : Result<&2, &2, String, Layout.Viewport> <- Tty.size(device)
-        screen : File <- Terminal.write(output, Terminal.csi("H") ++ label(size) ++ Terminal.csi("K"))
+        screen : File <- TerminalIO.write(output, Terminal.csi("H") ++ label(size) ++ Terminal.csi("K"))
         return Tty.Lease{device, saved, input, screen, backgrounds}
-
-def read(lease: Tty.Lease, state: Keys.State) -> IO(Read & (String & (String & (File & Tty.Display)))):
-  match lease:
-    case Tty.Lease{device, saved, input, output, backgrounds}:
-      do IO<Read & (String & (String & (File & Tty.Display)))>:
-        data : File & Result<&1, &1, U32 & String, List<&2, U32>> <- File.read_bytes(input, 1)
-        return (decode(data, state), (device, (saved, (output, backgrounds))))
 
 type Next is Type:
   WaitKey{lease: Tty.Lease, state: Keys.State}
@@ -72,12 +53,12 @@ def event(key: Maybe<&2, Keys.Key>, lease: Tty.Lease, state: Keys.State) -> IO(N
     case _:
       IO.pure(Next, WaitKey{lease, state})
 
-def step(result: Read & (String & (String & (File & Tty.Display)))) -> IO(Next):
+def step(result: Tty.Input) -> IO(Next):
   match result:
-    case (Read{input, Keys.Step{state, key}}, (device, (saved, (output, backgrounds)))):
-      event(key, Tty.Lease{device, saved, input, output, backgrounds}, state)
-    case (Unreadable{input, _}, (device, (saved, (output, backgrounds)))):
-      IO.pure(Next, Finish{Tty.Lease{device, saved, input, output, backgrounds}, 2})
+    case Tty.Input{lease, Keys.Step{state, key}}:
+      event(key, lease, state)
+    case Tty.InputFailure{lease, _, _}:
+      IO.pure(Next, Finish{lease, 2})
 
 def loop(fuel: Nat, next: Next) -> IO(Unit):
   match fuel next:
@@ -87,7 +68,7 @@ def loop(fuel: Nat, next: Next) -> IO(Unit):
       close(lease, 2)
     case 1n+remaining WaitKey{lease, state}:
       do IO<Unit>:
-        got : Read & (String & (String & (File & Tty.Display))) <- read(lease, state)
+        got : Tty.Input <- Tty.read(lease, state)
         updated : Next <- step(got)
         loop(remaining, updated)
 
@@ -102,7 +83,7 @@ def start(open: Result<&2, &1, String, Tty.Lease>) -> IO(Unit):
 
 def main() -> IO(Unit):
   do IO<Unit>:
-    input : File <- Terminal.open_stream("/dev/stdin", "r", "input")
-    output : File <- Terminal.open_stream("/dev/stdout", "a", "output")
+    input : File <- TerminalIO.open_stream("/dev/stdin", "r", "input")
+    output : File <- TerminalIO.open_stream("/dev/stdout", "a", "output")
     lease : Result<&2, &1, String, Tty.Lease> <- Tty.acquire(input, output)
     start(lease)

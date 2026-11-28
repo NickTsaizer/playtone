@@ -12,12 +12,16 @@ type Setup is Data:
 
 type Workflow is Data:
   NormalRun{}
+  AppMenuRun{}
+  ImportAgainRun{}
   OversizedPlaylistRun{}
   PagingRun{}
+  PlaylistCopyRun{}
   ColorRun{}
   KittyCoverRun{}
   SixelCoverRun{}
   EndedCoverRun{}
+  RetryFaultRun{}
   RestartRun{}
   InterruptRun{}
   PlaybackRun{}
@@ -152,12 +156,21 @@ def lookup_mode(workflow: Workflow) -> String:
     case _:
       "miss"
 
+def resolve_mode(workflow: Workflow) -> String:
+  match workflow:
+    case EndedCoverRun{}:
+      "recover"
+    case RetryFaultRun{}:
+      "fail"
+    case _:
+      ""
+
 def open_pty(setup: Setup, config: String, +workflow: Workflow, joined: Chan(U32 & (String & String))) -> IO(Unit):
   match setup:
     case Setup{binary, fixtures, fifo, +log, tty, +data}:
       do IO<Unit>:
         result : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env",
-          ["PATH=" ++ fixtures ++ ":/usr/bin:/bin", "SHELL=/bin/sh", "PLAYTONE_TEST_BINARY=" ++ binary, "PLAYTONE_TEST_FIFO=" ++ fifo, "PLAYTONE_TEST_LOG=" ++ log, "PLAYTONE_TEST_TTY=" ++ tty, "PLAYTONE_TEST_IPV6=no", "PLAYTONE_TEST_CURL_LOG=" ++ log ++ ".curl", "XDG_DATA_HOME=" ++ data, "XDG_CACHE_HOME=" ++ data ++ ".cache", "PLAYTONE_TEST_SECOND_OPEN_GATE=" ++ second_open_gate(workflow, data), "PLAYTONE_TEST_PAGE_GATE=" ++ data ++ ".page-gate", "PLAYTONE_TEST_WAV=" ++ media_input(workflow, data), "PLAYTONE_TEST_COVER=" ++ cover_input(workflow, log, data), "PLAYTONE_TEST_COVER_LOOKUP=" ++ lookup_mode(workflow), "ALSA_CONFIG_PATH=" ++ config,
+          ["PATH=" ++ fixtures ++ ":/usr/bin:/bin", "SHELL=/bin/sh", "PLAYTONE_TEST_BINARY=" ++ binary, "PLAYTONE_TEST_FIFO=" ++ fifo, "PLAYTONE_TEST_LOG=" ++ log, "PLAYTONE_TEST_TTY=" ++ tty, "PLAYTONE_TEST_IPV6=no", "PLAYTONE_TEST_CURL_LOG=" ++ log ++ ".curl", "HOME=" ++ data ++ ".home", "XDG_DATA_HOME=" ++ data, "XDG_CACHE_HOME=" ++ data ++ ".cache", "XDG_STATE_HOME=" ++ data ++ ".state", "PLAYTONE_TEST_SECOND_OPEN_GATE=" ++ second_open_gate(workflow, data), "PLAYTONE_TEST_PAGE_GATE=" ++ data ++ ".page-gate", "PLAYTONE_TEST_WAV=" ++ media_input(workflow, data), "PLAYTONE_TEST_COVER=" ++ cover_input(workflow, log, data), "PLAYTONE_TEST_COVER_LOOKUP=" ++ lookup_mode(workflow), "PLAYTONE_TEST_RESOLVE=" ++ resolve_mode(workflow), "PLAYTONE_TEST_RESOLVE_LOG=" ++ data ++ ".resolve-log", "ALSA_CONFIG_PATH=" ++ config,
           "/bin/sh", "-c", "exec script -qef -O \"$PLAYTONE_TEST_LOG\" -c 'stty rows 35 cols 106 || exit 92; tty > \"$PLAYTONE_TEST_TTY\" || exit 93; before=$(stty -g) || exit 94; \"$PLAYTONE_TEST_BINARY\"; status=$?; after=$(stty -g) || exit 95; [ \"$before\" = \"$after\" ] || exit 96; printf \"TERMIOS_RESTORED\\n\"; exit \"$status\"' < \"$PLAYTONE_TEST_FIFO\""], "", 262144, 20000))
         Result<&1, &1, U32 & (String & String), Unit> <- Chan.send(U32 & (String & String), joined, result)
         return Unit{}
@@ -187,7 +200,7 @@ def save_library(input: File, +log: String) -> IO(File):
   do IO<File>:
     liked : File <- send_and_wait(input, log, "l", "Favorites updated.")
     created : File <- send_and_wait(liked, log, "\tnMix\r", "Playlist created.")
-    highlighted : File <- send_and_wait(created, log, Terminal.csi("B"), "| [P] Mix")
+    highlighted : File <- send_and_wait(created, log, Terminal.csi("B"), "| ≅ Mix")
     added : File <- send_and_wait(highlighted, log, "\ta", "Track saved to playlist.")
     opened : File <- send_and_wait(added, log, "\t\r", " Mix  ")
     send_and_wait(opened, log, Terminal.csi("D"), Terminal.csi("37m") ++ "tui-fixture")
@@ -214,7 +227,7 @@ def empty_lane(row: Nat, library: String, style: String) -> String:
 def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
   do IO<File>:
     +black : String = Terminal.bg_index(0)
-    await(log, Frame.position(1n) ++ black ++ " playtone" ++ String.repeat(" ", 21n) ++ Terminal.csi("90m") ++ "≪")
+    await(log, Frame.position(1n) ++ black ++ " ≡ playtone" ++ String.repeat(" ", 19n) ++ Terminal.csi("90m") ++ "≪")
     await(log, black ++ "  " ++ Terminal.csi("90m") ++ "⌕ search...")
     startup : String <- snapshot(log)
     expect(String.contains(startup, Terminal.csi("39m") ++ black ++ String.repeat(" ", 36n) ++ Terminal.csi("0m")), "The startup message area was not empty.")
@@ -259,23 +272,23 @@ def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
     branch : File <- send_and_wait(saved, log, clear ++ "ipv4-eof\r", "Artists: YouTube Music search failed")
     frame : String <- snapshot(log)
     +nav_search : String = "≪ " ++ Terminal.csi("90m") ++ "≫" ++ Terminal.csi("39m") ++ "  " ++ black ++ "  " ++ Terminal.csi("90m") ++ "⌕ " ++ Terminal.csi("37m") ++ "ipv4-eof"
-    expect(String.contains(frame, " playtone" ++ String.repeat(" ", 21n) ++ nav_search), "New branch kept Forward available or moved the centered search field.")
+    expect(String.contains(frame, " ≡ playtone" ++ String.repeat(" ", 19n) ++ nav_search), "New branch kept Forward available or moved the centered search field.")
     trace : String <- snapshot(log ++ ".curl")
-    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 12n), "Back or Forward reran a provider request.")
+    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 27n), "Back or Forward reran a provider request, or retries exceeded their cap.")
 
     path : String <- snapshot(tty)
     stty_size(path, "15", "51")
     await(log, Frame.position(11n) ++ Terminal.csi("30m") ++ String.repeat("▔", 51n))
-    await(log, Frame.position(1n) ++ black ++ " playtone" ++ String.repeat(" ", 20n) ++ nav_search ++ "     " ++ Terminal.csi("39m") ++ black ++ Terminal.csi("0m"))
+    await(log, Frame.position(1n) ++ black ++ " ≡ playtone" ++ String.repeat(" ", 18n) ++ nav_search ++ "     " ++ Terminal.csi("39m") ++ black ++ Terminal.csi("0m"))
     await(log, Frame.position(2n) ++ normal ++ " Artists: YouTube Music search failed")
-    focused : File <- send_and_wait(branch, log, "\t", " | [P] Mix")
+    focused : File <- send_and_wait(branch, log, "\t", " | ≅ Mix")
     await(log, Frame.position(10n) ++ Frame.fit(51n, "   ⟳ History"))
     send_and_wait(focused, log, mouse_click("6", "3") ++ mouse_click("6", "3"), "Second Song")
 
 def restart_library(input: File, +log: String) -> IO(File):
   do IO<File>:
     liked : File <- send_and_wait(input, log, "\t\r", "ID: LMNOPQRSTUV")
-    renamed : File <- send_and_wait(liked, log, "\t" ++ Terminal.csi("B") ++ "r" ++ String.repeat(SCon{Char.from_u32(127), ""}, 3n) ++ "Road\r", " | [P] Road")
+    renamed : File <- send_and_wait(liked, log, "\t" ++ Terminal.csi("B") ++ "r" ++ String.repeat(SCon{Char.from_u32(127), ""}, 3n) ++ "Road\r", " | ≅ Road")
     opened : File <- send_and_wait(renamed, log, "\r", " Road  ")
     removed : File <- send_and_wait(opened, log, "x", "Track removed.")
     confirmed : File <- send_and_wait(removed, log, "\td", "Delete Road? y: yes, Esc: cancel")
@@ -296,7 +309,7 @@ def motion_burst(input: File, +log: String) -> IO(File):
     +hover : String = String.repeat(Terminal.csi("<35;40;6M") ++ Terminal.csi("<35;43;7M"), 600n)
     +before : String <- snapshot(log)
     +start : Nat <- IO.now()
-    sent : File <- send(hovered, hover ++ mouse_click("40", "7") ++ Terminal.csi("A") ++ Terminal.csi("<35;1;1M"))
+    sent : File <- send(hovered, hover ++ mouse_click("40", "7") ++ Terminal.csi("A") ++ Terminal.csi("<35;106;1M"))
     +at : Nat = String.length(before)
     wait_log(150n, False{}, log, "ID: LMNOPQRSTUV", at)
     wait_log(150n, False{}, log, "ID: ABCDEFGHIJK", at)
@@ -586,7 +599,7 @@ def paged_playlist(input: File, +log: String, data: String) -> IO(File):
     +down : String = Terminal.csi("<65;40;10M")
     +normal : String = Terminal.bg_index(0) ++ Terminal.csi("37m")
     scrolled : File <- send_and_wait(playlist, log, Terminal.csi("<65;40;1M") ++ Terminal.csi("<65;105;10M") ++ down,
-      Frame.position(3n) ++ Frame.fit(19n, "   [P] Mix") ++ Terminal.csi("0m") ++ normal ++ fixture_grey_track("Wheel Anchor"))
+      Frame.position(3n) ++ Frame.fit(19n, "   ≅ Mix") ++ Terminal.csi("0m") ++ normal ++ fixture_grey_track("Wheel Anchor"))
     curl_count(log, 6n, "Scrolling away from the end fetched another batch.")
     selected : File <- send_and_wait(scrolled, log, Terminal.csi("B"), "ID: PLFILL00002")
     rejected : File <- send_and_wait(selected, log, down ++ down, "Scroll down to retry: YouTube Music browse failed")
@@ -693,10 +706,12 @@ def cover_panel(input: File, +kitty: Bool, +log: String, tty: String, +data: Str
     await_file(150n, False{}, data ++ ".cover-second", 0)
     +stale : String <- snapshot(log)
     expect(Bool.not(String.contains(stale, image) || String.contains(stale, "This is not an image.")), "A stale or invalid cover was drawn for the second selection.")
-    first : File <- send_and_wait(second, log, Terminal.csi("A"), image)
-    +loaded : String <- snapshot(log)
-    expect(Bool.not(String.contains(String.drop(loaded, String.length(stale)), placeholder)), "A session hit showed the loading placeholder.")
+    first : File <- send_and_wait(second, log, Terminal.csi("A"), "ID: ABCDEFGHIJK")
+    +waiting : String <- snapshot(log)
+    expect(Bool.not(String.contains(String.drop(waiting, String.length(stale)), image)), "Revisiting the first track reused stale encoded pixels while another load was active.")
     release_gate(data ++ ".cover-second-go")
+    wait_log(150n, False{}, log, image, String.length(waiting))
+    +loaded : String <- snapshot(log)
     expect(Bool.not(String.contains(loaded, " Selection")), "Right pane still drew a Selection heading.")
     expect(Bool.not(kitty && String.contains(loaded, "\u{1B}P0;1q")), "Sixel won over Kitty graphics.")
 
@@ -740,14 +755,27 @@ def ended_cover(input: File, +log: String) -> IO(File):
     ready : File <- send(input, Graphics.kitty("i=31;OK") ++ Terminal.csi("6;20;10t"))
     selected : File <- first_song(ready, log)
     await(log, Graphics.cursor(2n, 79n) ++ cover_image(True{}))
-    playing : File <- send_playing(selected, log, "\r", "First Song")
+    liked : File <- send_and_wait(selected, log, "l", "Favorites updated.")
+    playing : File <- send_playing(liked, log, "\r", "First Song")
     await(log, footer_image(True{}))
 
+    +before_next : String <- snapshot(log)
+    wait_log(450n, False{}, log, "Second Song ∙ Fixture Artist", String.length(before_next))
+    wait_log(150n, False{}, log, face_mark("⏸"), String.length(before_next))
+    +before_end : String <- snapshot(log)
+    wait_log(450n, False{}, log, face_mark("▶"), String.length(before_end))
+    ended : String <- snapshot(log)
+    expect(Bool.not(String.contains(String.drop(ended, String.length(before_next)), "First Song ∙ Fixture Artist")), "Queue wrapped after its last track.")
+
+    favorites : File <- send_and_wait(playing, log, "\t\r", "Favorites  ")
+    +before_last : String <- snapshot(log)
+    last : File <- send_playing(favorites, log, "\r", "First Song")
+    wait_log(150n, False{}, log, footer_image(True{}), String.length(before_last))
     +before : String <- snapshot(log)
     +erase : String <- erase_footer(True{}, before)
     wait_log(300n, False{}, log, face_mark("▶"), String.length(before))
     unchanged_footer(log, before, True{}, erase, "Natural playback end removed or retransmitted the displayed track's cover.")
-    send_and_wait(playing, log, "q", erase)
+    send_and_wait(last, log, "q", erase)
 
 def wait_playing(fuel: Nat, advanced: Bool, +log: String) -> IO(Unit):
   match fuel advanced:
@@ -793,17 +821,106 @@ def playlist_cover(input: File, +log: String, +data: String) -> IO(File):
     opened : File <- send_and_wait(saved, log, "\t\r", " Favorites  ")
     ready : File <- send(opened, Graphics.kitty("i=31;OK") ++ Terminal.csi("6;20;10t"))
     await(log, cover_placeholder(Terminal.bg_index(0)))
-    curl_count(log, 4n, "Opening Favorites started a second catalog search before playback.")
-    playing : File <- send_playing(ready, log, "\r", "First Song")
     await_file(150n, False{}, data ++ ".cover-start", 1)
+    curl_count(log, 6n, "Selecting a track in Favorites did not look up its missing artwork exactly once.")
     release_gate(data ++ ".cover-go")
-    await(log, footer_image(True{}))
     await(log, Graphics.cursor(2n, 79n) ++ cover_image(True{}))
-    curl_count(log, 6n, "Playing from Favorites did not make exactly one song lookup.")
+    await_file(150n, False{}, data ++ ".cache/playtone/ABCDEFGHIJK.art", 1)
+    playing : File <- send_playing(ready, log, "\r", "First Song")
+    await(log, footer_image(True{}))
+    curl_count(log, 6n, "Playing from Favorites repeated the cover lookup instead of using disk.")
+    fetches : Maybe<&2, U32> <- bytes_at(data ++ ".cover-start")
+    expect(Bool.not(at_least(fetches, 2)), "Playing from Favorites downloaded the selected cover again.")
     send(playing, "q")
 
-def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, data: String) -> IO(File):
+def drift_source(data: String) -> String:
+  data ++ ".home/.config/drift/playlists.json"
+
+def drift_folder(data: String) -> String:
+  data ++ ".home/.config/drift"
+
+def fixture_copy(data: String) -> IO(Unit):
+  do IO<Unit>:
+    result : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/cp", ["--", "tests/fixtures/drift_playlists.json", drift_source(data)], "", 1024, 1500))
+    resize_reply(result)
+
+def menu_highlight(label: String) -> String:
+  Terminal.csi("2G") ++ Terminal.bg_index(6) ++ Terminal.csi("30;1m") ++ label
+
+def menu_workflow(pipe: File, +log: String, tty: String, +data: String) -> IO(File):
+  do IO<File>:
+    +restored : String = Frame.position(2n) ++ Frame.fit(19n, " | ✶ Favorites") ++ Terminal.csi("0m") ++ Terminal.bg_index(0)
+    await(log, Frame.position(1n) ++ Terminal.bg_index(0) ++ " ≡ playtone")
+    clicked : File <- send_and_wait(pipe, log, mouse_click("1", "1") ++ mouse_click("11", "1"), menu_highlight(" Import playlists"))
+    shown : String <- snapshot(log)
+    expect(Bool.not(String.contains(shown, menu_highlight("≡ playtone"))), "Opening the menu highlighted the title.")
+    dismissed : File <- send_and_wait(clicked, log, mouse_click("1", "2"), restored)
+    opened : File <- send_and_wait(dismissed, log, "M", menu_highlight(" Import playlists"))
+    quit_hover : File <- send_and_wait(opened, log, Terminal.csi("<35;5;3M"), menu_highlight(" Quit"))
+    import_hover : File <- send_and_wait(quit_hover, log, Terminal.csi("<35;5;2M"), menu_highlight(" Import playlists"))
+    down : File <- send_and_wait(import_hover, log, Terminal.csi("B"), menu_highlight(" Quit"))
+    up : File <- send_and_wait(down, log, Terminal.csi("A"), menu_highlight(" Import playlists"))
+    closed : File <- send_and_wait(up, log, SCon{Char.from_u32(27), ""}, restored)
+    missing : File <- send_and_wait(closed, log, mouse_click("2", "1") ++ mouse_click("13", "2"), "Could not read Drift playlists.json:")
+
+    made : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/mkdir", ["-p", "--", drift_folder(data)], "", 1024, 1500))
+    resize_reply(made)
+    file : File <- IO.try(File, File.open(drift_source(data), "w"))
+    bad : File <- send(file, "{\"playlists\":[]}")
+    File.close(bad)
+    invalid : File <- send_and_wait(missing, log, "M\r", "Drift playlists.json has invalid playlist data.")
+    extended : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/truncate", ["-s", "2097153", "--", drift_source(data)], "", 1024, 1500))
+    resize_reply(extended)
+    oversized : File <- send_and_wait(invalid, log, "M\r", "Drift playlists.json exceeds 2 MiB.")
+    fixture_copy(data)
+
+    +tty_path : String <- snapshot(tty)
+    stty_size(tty_path, "8", "28")
+    await(log, Frame.position(4n) ++ Terminal.csi("30m") ++ String.repeat("▔", 28n))
+    compact : File <- send_and_wait(oversized, log, mouse_click("2", "1"), menu_highlight(" Import playlists"))
+    saved : File <- send_and_wait(compact, log, mouse_click("19", "2"), "Drift playlists imported.")
+    stty_size(tty_path, "35", "106")
+    await(log, "≅ Road Mix")
+    favorites : File <- send_and_wait(saved, log, "\t\r", "ID: ABCDEFGHIJK")
+    await(log, "Duration: 2:42")
+    road : File <- send_and_wait(favorites, log, "\t" ++ Terminal.csi("B") ++ "\r", "ID: LMNOPQRSTUV")
+    await(log, "Duration: 3:05")
+    last : File <- send_and_wait(road, log, Terminal.csi("B"), "ID: ZYXWVUTSRQP")
+    quitting : File <- send_and_wait(last, log, mouse_click("7", "1"), menu_highlight(" Import playlists"))
+    chosen : File <- send_and_wait(quitting, log, Terminal.csi("<35;5;3M"), menu_highlight(" Quit"))
+    send(chosen, mouse_click("5", "3"))
+
+def import_again(pipe: File, +log: String) -> IO(File):
+  do IO<File>:
+    await(log, "≅ Road Mix")
+    imported : File <- send_and_wait(pipe, log, "M\r", "Drift playlists imported.")
+    selected : File <- send_and_wait(imported, log, "M" ++ Terminal.csi("<35;5;3M"), menu_highlight(" Quit"))
+    send(selected, "\r")
+
+def copy_playlist(pipe: File, +log: String, +data: String) -> IO(File):
+  do IO<File>:
+    results : File <- send_and_wait(pipe, log, "/tui-paging\r", "ID: VLPLpaged")
+    rejected : File <- send_and_wait(results, log, "l", "Could not save playlist:")
+    missing : Maybe<&2, U32> <- bytes_at(data ++ "/playtone/library.json")
+    expect(U32.is_eq(Maybe.default(&2, U32, missing, 0), 0), "A failed continuation saved a partial playlist.")
+    release_gate(data ++ ".page-gate")
+    first : File <- send_and_wait(rejected, log, "l", "Playlist saved to Library.")
+    second : File <- send_and_wait(first, log, "l", "Playlist saved to Library.")
+    third : File <- send_and_wait(second, log, "l", "Playlist saved to Library.")
+    +stored : String <- snapshot(data ++ "/playtone/library.json")
+    expect(String.contains(stored, "\"Paged Playlist\"") && String.contains(stored, "\"Paged Playlist_1\"") && String.contains(stored, "\"Paged Playlist_2\""), "Playlist copies did not get distinct suffixed names.")
+    opened : File <- send_and_wait(third, log, "\t" ++ Terminal.csi("B") ++ "\r", "ID: PLSTART0001")
+    last : File <- send_and_wait(opened, log, Terminal.csi("F"), "ID: PLNEXT00039")
+    send(last, "q")
+
+def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, +data: String) -> IO(File):
   match workflow:
+    case PlaylistCopyRun{}:
+      copy_playlist(pipe, log, data)
+    case AppMenuRun{}:
+      menu_workflow(pipe, log, tty, data)
+    case ImportAgainRun{}:
+      import_again(pipe, log)
     case OversizedPlaylistRun{}:
       oversized_playlist(pipe, log)
     case PagingRun{}:
@@ -816,6 +933,19 @@ def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, data: St
       cover_panel(pipe, False{}, log, tty, data)
     case EndedCoverRun{}:
       ended_cover(pipe, log)
+    case RetryFaultRun{}:
+      do IO<File>:
+        selected : File <- first_song(pipe, log)
+        failed : File <- send_and_wait(selected, log, "\r", "Playback error: yt-dlp")
+        attempts : String <- snapshot(data ++ ".resolve-log")
+        expect(Nat.is_eq(String.length(attempts), 6n), "Audio lookup did not stop after five retries.")
+        +errors : String <- snapshot(data ++ ".state/playtone/errors.log")
+        expect(String.contains(errors, "yt-dlp track ABCDEFGHIJK: yt-dlp could not resolve audio (exit 1)") && String.contains(errors, "Fixture diagnostic beyond the terminal notice."), "Fullscreen resolver failure lost the track ID or multiline stderr.")
+        expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(errors))), 6n), "Resolver attempts were logged more or less than once.")
+        expect(Bool.not(String.contains(errors, "private-fixture")), "The error log retained a signed URL, cookie, or resolver stdout.")
+        text : String <- snapshot(log)
+        expect(Bool.not(String.contains(text, "Second Song ∙ Fixture Artist")), "Playback failure advanced the queue.")
+        send(failed, "q")
     case InterruptRun{}:
       send(pipe, SCon{Char.from_u32(3), ""})
     case PlaybackRun{}:
@@ -1115,10 +1245,30 @@ def cover_workflows(+binary: String, +fixtures: String, +scratch: String) -> IO(
     make_cover(ended)
     make_audio(ended ++ ".wav", "2.5")
     release_gate(ended ++ ".cover-go")
+    release_gate(ended ++ ".cover-second-go")
     test(Setup{binary, fixtures, ended ++ ".fifo", ended ++ ".log", ended ++ ".tty", ended}, EndedCoverRun{})
+    attempts : Maybe<&2, U32> <- bytes_at(ended ++ ".cover-start")
+    expect(U32.is_eq(Maybe.default(&2, U32, attempts, 0), 6), "Cover transfer did not recover after five transient failures.")
+    +fault : String = scratch ++ "/retry-fault"
+    test(Setup{binary, fixtures, fault ++ ".fifo", fault ++ ".log", fault ++ ".tty", fault}, RetryFaultRun{})
+
+def app_menu_workflows(+binary: String, +fixtures: String, +scratch: String) -> IO(Unit):
+  do IO<Unit>:
+    +data : String = scratch ++ "/app-menu"
+    test(Setup{binary, fixtures, data ++ ".fifo", data ++ ".log", data ++ ".tty", data}, AppMenuRun{})
+    +file : String = data ++ "/playtone/library.json"
+    +before : String <- snapshot(file)
+    +fixture : String <- snapshot("tests/fixtures/drift_playlists.json")
+    source : String <- snapshot(drift_source(data))
+    expect(String.eq(source, fixture), "Import changed Drift's source file.")
+    test(Setup{binary, fixtures, data ++ "-again.fifo", data ++ "-again.log", data ++ "-again.tty", data}, ImportAgainRun{})
+    +after : String <- snapshot(file)
+    expect(String.eq(before, after) && Bool.not(String.contains(after, "Duplicate title")), "Reimport changed stored memberships or metadata.")
 
 def args(args: List<String>) -> IO(Unit):
   match args:
+    case _ <> binary <> fixtures <> scratch <> "--app-menu" <> Nil{}:
+      app_menu_workflows(binary, fixtures, scratch)
     case _ <> binary <> fixtures <> +scratch <> "--motion" <> Nil{}:
       test(Setup{binary, fixtures, scratch ++ "/motion.fifo", scratch ++ "/motion.log", scratch ++ "/motion.tty", scratch ++ "/motion"}, MotionRun{})
     case _ <> binary <> fixtures <> scratch <> "--covers" <> Nil{}:
@@ -1128,6 +1278,9 @@ def args(args: List<String>) -> IO(Unit):
     case _ <> +binary <> +fixtures <> +scratch <> Nil{}:
       do IO<Unit>:
         +data : String = scratch ++ "/data"
+        app_menu_workflows(binary, fixtures, scratch)
+        +copy : String = scratch ++ "/copy"
+        test(Setup{binary, fixtures, copy ++ ".fifo", copy ++ ".log", copy ++ ".tty", copy}, PlaylistCopyRun{})
         test(Setup{binary, fixtures, scratch ++ "/normal.fifo", scratch ++ "/normal.log", scratch ++ "/normal.tty", data}, NormalRun{})
         test(Setup{binary, fixtures, scratch ++ "/oversized.fifo", scratch ++ "/oversized.log", scratch ++ "/oversized.tty", data}, OversizedPlaylistRun{})
         test(Setup{binary, fixtures, scratch ++ "/paging.fifo", scratch ++ "/paging.log", scratch ++ "/paging.tty", data}, PagingRun{})
@@ -1160,7 +1313,7 @@ def args(args: List<String>) -> IO(Unit):
         test(Setup{binary, fixtures, scratch ++ "/close.fifo", scratch ++ "/close.log", scratch ++ "/close.tty", scratch ++ "/close"}, CacheQuitRun{})
         IO.print("Fullscreen PTY integration tests passed.")
     case _:
-      IO.die(Unit, 2, "Pass the Playtone executable, curl fixture directory, and an empty scratch directory, all as absolute paths. Append --covers or --motion to run only the cover or mouse burst tests.")
+      IO.die(Unit, 2, "Pass the Playtone executable, curl fixture directory, and an empty scratch directory, all as absolute paths. Append --app-menu, --covers, or --motion to run only those tests.")
 
 def main() -> IO(Unit):
   do IO<Unit>:

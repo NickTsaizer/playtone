@@ -1,9 +1,12 @@
 import Base
+import ./app_menu.bend as App
 import ./artwork.bend as Artwork
 import ./catalog.bend as Catalog
+import ./catalog_io.bend as CatalogIO
 import ./controls.bend as Controls
 import ./cover_loader.bend as CoverLoader
 import ./cover_state.bend as Covers
+import ./errors.bend as Errors
 import ./frame.bend as Frame
 import ./history.bend as History
 import ./keys.bend as Keys
@@ -16,9 +19,11 @@ import ./mouse.bend as Mouse
 import ./music_player.bend as MusicPlayer
 import ./played_cache.bend as Cache
 import ./playback.bend as Playback
+import ./playlist_copy.bend as PlaylistCopy
 import ./player_panel.bend as Panel
 import ./selection.bend as Selection
 import ./terminal.bend as Terminal
+import ./terminal_io.bend as TerminalIO
 import ./tty_session.bend as Tty
 import ./tui_view.bend as View
 import ./ytmusic.bend as Music
@@ -26,9 +31,11 @@ import ./ytmusic.bend as Music
 type CatalogJob is Data:
   SearchResults{query: String}
   BrowseResults{request: Catalog.Request}
+  CopyResults{id: Catalog.PlaylistId, title: String}
 
 type SearchReply is Data:
   SearchReply{ticket: Nat, family: Catalog.AddressFamily, result: Catalog.Search}
+  CopyReply{ticket: Nat, family: Catalog.AddressFamily, title: String, result: Result<&2, &2, String, List<&2, Music.Track>>}
 
 type Browser is Data:
   Browser{trail: History.Trail, draft: Maybe<&2, String>, editor_notice: String, menu: Menu.Menu}
@@ -70,18 +77,26 @@ def search_family(found: Maybe<&2, Catalog.AddressFamily>) -> IO(Catalog.Address
     case None{}:
       Catalog.probe_ipv6()
 
-def fetch_catalog(job: CatalogJob, address: Catalog.AddressFamily) -> IO(Catalog.Search):
+def fetch_catalog(job: CatalogJob, +address: Catalog.AddressFamily, ticket: Nat) -> IO(SearchReply):
   match job:
     case SearchResults{query}:
-      Catalog.full_search(query, address)
+      do IO<SearchReply>:
+        result : Catalog.Search <- CatalogIO.full_search(query, address)
+        return SearchReply{ticket, address, result}
     case BrowseResults{request}:
-      Catalog.load(request, address)
+      do IO<SearchReply>:
+        result : Catalog.Search <- CatalogIO.load(request, address)
+        return SearchReply{ticket, address, result}
+    case CopyResults{id, title}:
+      do IO<SearchReply>:
+        result : Result<&2, &2, String, List<&2, Music.Track>> <- PlaylistCopy.load(id, address)
+        return CopyReply{ticket, address, title, result}
 
 def search_job(ticket: Nat, job: CatalogJob, family: Maybe<&2, Catalog.AddressFamily>, replies: Chan(SearchReply)) -> IO(Unit):
   do IO<Unit>:
-    +address : Catalog.AddressFamily <- search_family(family)
-    result : Catalog.Search <- fetch_catalog(job, address)
-    Result<&1, &1, SearchReply, Unit> <- Chan.send(SearchReply, replies, SearchReply{ticket, address, result})
+    address : Catalog.AddressFamily <- search_family(family)
+    reply : SearchReply <- fetch_catalog(job, address, ticket)
+    Result<&1, &1, SearchReply, Unit> <- Chan.send(SearchReply, replies, reply)
     return Unit{}
 
 def apply_search(result: Maybe<&2, Catalog.Search>, +ticket: Nat, address: Catalog.AddressFamily, +browser: Browser, +lookup: Lookup) -> Browser & Lookup:
@@ -91,12 +106,36 @@ def apply_search(result: Maybe<&2, Catalog.Search>, +ticket: Nat, address: Catal
     case _ _ _:
       (browser, lookup)
 
-def search_receive(result: Poll<&1, &1, Maybe<&1, SearchReply>, Unit>, browser: Browser, +lookup: Lookup) -> Browser & Lookup:
+def log_menu(reply: Menu.Reply) -> IO(Unit):
+  match reply:
+    case Menu.Reply{_, _, cause, Some{area}}:
+      Errors.write_error_log(area, cause)
+    case _:
+      IO.pure(Unit, Unit{})
+
+def copied(reply: Menu.Reply, trail: History.Trail, draft: Maybe<&2, String>, lookup: Lookup) -> Browser & Lookup:
+  match reply:
+    case Menu.Reply{menu, _, notice, _}:
+      (Browser{trail, draft, notice, menu}, lookup)
+
+def apply_copy(same: Bool, result: Result<&2, &2, String, List<&2, Music.Track>>, title: String, browser: Browser, current: Lookup, next: Lookup) -> IO(Browser & Lookup):
+  match same browser:
+    case True{} Browser{trail, draft, _, menu}:
+      do IO<Browser & Lookup>:
+        +answer : Menu.Reply <- Menu.save_copy(result, title, menu)
+        log_menu(answer)
+        return copied(answer, trail, draft, next)
+    case _ _:
+      IO.pure(Browser & Lookup, (browser, current))
+
+def search_receive(result: Poll<&1, &1, Maybe<&1, SearchReply>, Unit>, browser: Browser, +lookup: Lookup) -> IO(Browser & Lookup):
   match result lookup:
     case Ready{Some{SearchReply{+ticket, address, found}}} Lookup{_, request, _}:
-      apply_search(Catalog.receive(request, ticket, found), ticket, address, browser, lookup)
+      IO.pure(Browser & Lookup, apply_search(Catalog.receive(request, ticket, found), ticket, address, browser, lookup))
+    case Ready{Some{CopyReply{+ticket, address, title, found}}} Lookup{_, Catalog.PendingSearch{expected}, bus}:
+      apply_copy(Nat.is_eq(ticket, expected), found, title, browser, lookup, Lookup{Some{address}, Catalog.IdleSearch{ticket}, bus})
     case _ _:
-      (browser, lookup)
+      IO.pure(Browser & Lookup, (browser, lookup))
 
 def search_poll(browser: Browser, +lookup: Lookup) -> IO(Browser & Lookup):
   match lookup:
@@ -105,7 +144,7 @@ def search_poll(browser: Browser, +lookup: Lookup) -> IO(Browser & Lookup):
     case Lookup{_, Catalog.PendingSearch{_}, bus}:
       do IO<Browser & Lookup>:
         reply : Poll<&1, &1, Maybe<&1, SearchReply>, Unit> <- Chan.try_recv(SearchReply, bus, 0)
-        return search_receive(reply, browser, lookup)
+        search_receive(reply, browser, lookup)
 
 def start_catalog(job: CatalogJob, +ticket: Nat, browser: Browser, lookup: Lookup) -> IO(Browser & Lookup):
   match lookup:
@@ -383,7 +422,7 @@ def after_release(pending: Maybe<&2, PlayRequest>, state: Playback.State, track:
     case None{} _:
       IO.pure(Sound, Sound{state, None{}, track, queue, None{}, settings, restore})
 
-def finish_worker(terminal: Bool, sound: Sound) -> IO(Sound):
+def finish_terminal(terminal: Bool, sound: Sound) -> IO(Sound):
   match terminal sound:
     case True{} Sound{state, worker, track, queue, pending, settings, restore}:
       do IO<Sound>:
@@ -392,10 +431,24 @@ def finish_worker(terminal: Bool, sound: Sound) -> IO(Sound):
     case False{} _:
       sync_settings(sound)
 
+def finish_worker(target: Playback.ReportTarget, +report: Playback.Report, sound: Sound) -> IO(Sound):
+  match target report sound:
+    case Playback.Stale{} _ _:
+      sync_settings(sound)
+    case Playback.Current{} Playback.Ended{} Sound{state, worker, track, Controls.Queue{+items, +index}, None{}, settings, restore}:
+      do IO<Sound>:
+        release_worker(worker)
+        sound_select(Controls.Queue{items, 1n+index}, 0, False{}, None{}, Sound{state, None{}, track, Controls.Queue{items, index}, None{}, settings, restore})
+    case _ _ _:
+      finish_terminal(Playback.terminal_report(report), sound)
+
+def sound_received(+target: Playback.ReportTarget, generation: Nat, +report: Playback.Report, sound: Sound) -> IO(Sound):
+  finish_worker(target, report, report_state(target, generation, report, sound))
+
 def sound_receive(result: Poll<&1, &1, Maybe<&1, Playback.Report>, Unit>, +sound: Sound) -> IO(Sound):
   match result sound:
     case Ready{Some{+report}} Sound{+state, Some{Worker{+generation, _, _, _, _}}, _, _, _, _, _}:
-      finish_worker(Playback.terminal_report(report), report_state(Playback.report_target(state, generation, report), generation, report, sound))
+      sound_received(Playback.report_target(state, generation, report), generation, report, sound)
     case _ _:
       sync_settings(sound)
 
@@ -537,7 +590,7 @@ def open_local(trail: History.Trail, target: Maybe<&2, Library.Target>) -> Histo
 
 def local_reply(reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: Lookup, sound: Sound) -> Outcome:
   match reply:
-    case Menu.Reply{next, opened, notice}:
+    case Menu.Reply{next, opened, notice, _}:
       Continue{Session{lease, size, resize_at, painted, keys, Browser{open_local(trail, opened), None{}, notice, next}, lookup, sound}}
 
 def recent_content(result: Result<&2, &2, String, List<&2, Music.Track>>) -> History.Content:
@@ -549,17 +602,18 @@ def recent_content(result: Result<&2, &2, String, List<&2, Music.Track>>) -> His
 
 def open_menu(+reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: Lookup, sound: Sound) -> IO(Outcome):
   match reply:
-    case Menu.Reply{menu, Some{Library.RecentlyPlayed{}}, _}:
+    case Menu.Reply{menu, Some{Library.RecentlyPlayed{}}, _, _}:
       do IO<Outcome>:
         entries : Result<&2, &2, String, List<&2, Music.Track>> <- Cache.recent()
-        page : History.Page = History.Page{History.BrowsePage{"History"}, recent_content(entries)}
-        return local_reply(Menu.Reply{menu, None{}, ""}, History.push(trail, page), lease, size, resize_at, painted, keys, lookup, sound)
+        page : History.Page = History.Page{History.RecentPage{}, recent_content(entries)}
+        return local_reply(Menu.Reply{menu, None{}, "", None{}}, History.push(trail, page), lease, size, resize_at, painted, keys, lookup, sound)
     case _:
       IO.pure(Outcome, local_reply(reply, trail, lease, size, resize_at, painted, keys, lookup, sound))
 
 def on_menu_key(key: Keys.Key, menu: Menu.Menu, trail: History.Trail, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: Lookup, sound: Sound) -> IO(Outcome):
   do IO<Outcome>:
-    reply : Menu.Reply <- Menu.key_press(key, menu, Layout.visible_rows(Layout.frame(size)))
+    +reply : Menu.Reply <- Menu.key_press(key, menu, Layout.visible_rows(Layout.frame(size)))
+    log_menu(reply)
     open_menu(reply, trail, lease, size, resize_at, painted, keys, lookup, sound)
 
 def only_song(item: Maybe<&2, Catalog.Entry>) -> Maybe<&2, Music.Track>:
@@ -569,9 +623,9 @@ def only_song(item: Maybe<&2, Catalog.Entry>) -> Maybe<&2, Music.Track>:
     case _:
       None{}
 
-def active_local(page: History.Page) -> Maybe<&2, Library.Target>:
-  match page:
-    case History.Page{History.LocalPage{target}, _}:
+def active_local(location: History.Location) -> Maybe<&2, Library.Target>:
+  match location:
+    case History.LocalPage{target}:
       Some{target}
     case _:
       None{}
@@ -587,13 +641,39 @@ def is_track_edit(key: Keys.Key) -> Bool:
     case _:
       False{}
 
+def start_copy(ticket: Maybe<&2, Nat>, id: Catalog.PlaylistId, title: String, browser: Browser, lookup: Lookup) -> IO(Browser & Lookup):
+  match ticket browser:
+    case Some{generation} Browser{trail, draft, _, menu}:
+      start_catalog(CopyResults{id, title}, generation, Browser{trail, draft, "Saving playlist...", menu}, lookup)
+    case None{} Browser{trail, draft, _, menu}:
+      IO.pure(Browser & Lookup, (Browser{trail, draft, "Catalog request already running.", menu}, lookup))
+
+def edited(reply: Menu.Reply, trail: History.Trail, lookup: Lookup) -> Browser & Lookup:
+  match reply:
+    case Menu.Reply{menu, opened, notice, _}:
+      (Browser{open_local(trail, opened), None{}, notice, menu}, lookup)
+
+def edit_entry(+key: Keys.Key, location: History.Location, entry: Maybe<&2, Catalog.Entry>, trail: History.Trail, +menu: Menu.Menu, +lookup: Lookup) -> IO(Browser & Lookup):
+  match key location entry lookup:
+    case Keys.Character{'l'} History.SearchPage{_} Some{Catalog.Playlist{id, title, _}} Lookup{_, request, _}:
+      start_copy(Catalog.claim(request), id, title, Browser{trail, None{}, "", menu}, lookup)
+    case _ _ _ _:
+      do IO<Browser & Lookup>:
+        +reply : Menu.Reply <- Menu.edit_track(key, only_song(entry), active_local(location), menu)
+        log_menu(reply)
+        return edited(reply, trail, lookup)
+
+def edit_selection(page: History.Page, key: Keys.Key, trail: History.Trail, menu: Menu.Menu, lookup: Lookup) -> IO(Browser & Lookup):
+  match page:
+    case History.Page{+location, content}:
+      edit_entry(key, location, History.selected(History.Page{location, content}), trail, menu, lookup)
+
 def track_or_nav(edit: Bool, +key: Keys.Key, +menu: Menu.Menu, +trail: History.Trail, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: Lookup, sound: Sound) -> IO(Outcome):
   match edit:
     case True{}:
       do IO<Outcome>:
-        +page : History.Page = display(trail, menu)
-        reply : Menu.Reply <- Menu.edit_track(key, only_song(History.selected(page)), active_local(page), menu)
-        return local_reply(reply, trail, lease, size, resize_at, painted, keys, lookup, sound)
+        result : Browser & Lookup <- edit_selection(display(trail, menu), key, trail, menu, lookup)
+        return after_edit(result, lease, size, resize_at, painted, keys, sound)
     case False{}:
       do IO<Outcome>:
         +visible : Nat = Layout.visible_rows(Layout.frame(size))
@@ -736,23 +816,75 @@ def dispatch(tune: Tune, editing: Bool, key: Keys.Key, lease: Tty.Lease, size: L
     case action False{}:
       transport_done(action, lease, size, resize_at, painted, keys, browser, lookup, sound)
 
-def on_key(+key: Keys.Key, lease: Tty.Lease, size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: Browser, lookup: Lookup, sound: Sound) -> IO(Outcome):
-  dispatch(tune_of(key), busy(browser), key, lease, size, resize_at, painted, keys, browser, lookup, sound)
+def show_app(app: App.Menu, session: Session) -> IO(Outcome):
+  match session:
+    case Session{lease, size, at, painted, keys, browser, lookup, sound}:
+      IO.pure(Outcome, Continue{Session{Tty.set_app_menu(lease, app), size, at, painted, keys, browser, lookup, sound}})
+
+def app_action(target: Mouse.Target, app: App.Menu, session: Session) -> IO(Outcome):
+  match target session:
+    case Mouse.AppMenu{} _:
+      show_app(App.toggle(app), session)
+    case Mouse.ImportPlaylists{} Session{lease, size, at, painted, keys, Browser{trail, _, _, menu}, lookup, sound}:
+      do IO<Outcome>:
+        +reply : Menu.Reply <- Menu.import_drift(menu)
+        log_menu(reply)
+        return local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, painted, keys, lookup, sound)
+    case Mouse.QuitApp{} Session{lease, _, _, _, _, _, lookup, sound}:
+      IO.pure(Outcome, ExitTui{lease, lookup, sound, 0, ""})
+    case _ _:
+      IO.pure(Outcome, Continue{session})
+
+def app_key(key: Keys.Key, +app: App.Menu, session: Session) -> IO(Outcome):
+  match key session:
+    case Keys.Interrupt{} Session{lease, _, _, _, _, _, lookup, sound}:
+      IO.pure(Outcome, ExitTui{lease, lookup, sound, 130, ""})
+    case Keys.Character{'q'} _:
+      app_action(Mouse.QuitApp{}, app, session)
+    case Keys.Character{'M'} _:
+      app_action(Mouse.AppMenu{}, app, session)
+    case Keys.Escape{} _:
+      show_app(App.Closed{}, session)
+    case Keys.Up{} _:
+      show_app(App.OnImport{}, session)
+    case Keys.Down{} _:
+      show_app(App.OnQuit{}, session)
+    case Keys.Enter{} _:
+      app_action(App.selection(app), app, session)
+    case _ _:
+      IO.pure(Outcome, Continue{session})
+
+def on_key(+app: App.Menu, usable: Bool, +editing: Bool, +key: Keys.Key, session: Session) -> IO(Outcome):
+  match app usable editing key session:
+    case App.Closed{} True{} False{} Keys.Character{'M'} _:
+      app_action(Mouse.AppMenu{}, app, session)
+    case App.Closed{} _ _ _ Session{lease, size, at, painted, keys, browser, lookup, sound}:
+      dispatch(tune_of(key), editing, key, lease, size, at, painted, keys, browser, lookup, sound)
+    case _ _ _ _ _:
+      app_key(key, app, session)
+
+def keyboard(key: Keys.Key, lease: Tty.Lease, +size: Layout.Viewport, at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: Browser, lookup: Lookup, sound: Sound) -> IO(Outcome):
+  match lease:
+    case Tty.Lease{device, saved, input, output, +display}:
+      current = Tty.keyboard(Tty.Lease{device, saved, input, output, display})
+      on_key(Tty.app_menu(display), Layout.usable(size), busy(browser), key, Session{current, size, at, painted, keys, browser, lookup, sound})
 
 def player_bar(browser: Browser, sound: Sound) -> Panel.Bar:
   match browser:
     case Browser{_, _, _, menu}:
       sound_bar(sound, Menu.database(menu))
 
-def regions_for(allowed: Bool, layout: Layout.Frame, view: View.View, geo: Panel.Geometry, bar: Panel.Bar, status: String) -> List<&2, Mouse.Region>:
-  match allowed:
-    case True{}:
-      List.append(&2, Mouse.Region, Panel.regions_for(True{}, True{}, geo, bar), Lists.regions(layout, view, status))
-    case False{}:
+def regions_for(allowed: Bool, app: App.Menu, layout: Layout.Frame, view: View.View, geo: Panel.Geometry, bar: Panel.Bar, status: String) -> List<&2, Mouse.Region>:
+  match allowed app:
+    case False{} _:
       []
+    case True{} App.Closed{}:
+      App.button() <> List.append(&2, Mouse.Region, Panel.regions_for(True{}, True{}, geo, bar), Lists.regions(layout, view, status))
+    case True{} _:
+      App.regions(app)
 
-def clickable_regions(+size: Layout.Viewport, browser: Browser, view: View.View, geo: Panel.Geometry, bar: Panel.Bar, status: String) -> List<&2, Mouse.Region>:
-  regions_for(Layout.usable(size) && Bool.not(busy(browser)), Layout.frame(size), view, geo, bar, status)
+def clickable_regions(+size: Layout.Viewport, browser: Browser, app: App.Menu, view: View.View, geo: Panel.Geometry, bar: Panel.Bar, status: String) -> List<&2, Mouse.Region>:
+  regions_for(Layout.usable(size) && Bool.not(busy(browser)), app, Layout.frame(size), view, geo, bar, status)
 
 def current_track(sound: Sound) -> Maybe<&2, Music.Track>:
   match sound:
@@ -766,7 +898,7 @@ def absolute_volume(value: U32, +sound: Sound) -> Sound:
 
 def after_like(reply: Menu.Reply, trail: History.Trail, draft: Maybe<&2, String>, lookup: Lookup, sound: Sound) -> Browser & (Lookup & Sound):
   match reply:
-    case Menu.Reply{menu, _, notice}:
+    case Menu.Reply{menu, _, notice, _}:
       (Browser{trail, draft, notice, menu}, (lookup, sound))
 
 def pointer_tune(tune: Tune, browser: Browser, lookup: Lookup, sound: Sound) -> IO(Browser & (Lookup & Sound)):
@@ -786,7 +918,8 @@ def pointer_action(action: Mouse.Action, +size: Layout.Viewport, +browser: Brows
         return with_sound(pair, sound)
     case Mouse.Click{Mouse.Like{_}} Browser{trail, draft, _, menu}:
       do IO<Browser & (Lookup & Sound)>:
-        reply : Menu.Reply <- Menu.toggle_liked(current_track(sound), menu)
+        +reply : Menu.Reply <- Menu.toggle_liked(current_track(sound), menu)
+        log_menu(reply)
         return after_like(reply, trail, draft, lookup, sound)
     case Mouse.Click{Mouse.Previous{}} _:
       pointer_tune(Reverse{}, browser, lookup, sound)
@@ -840,21 +973,47 @@ def pointer_dispatch(row: Maybe<&2, Mouse.Target>, action: Mouse.Action, mouse: 
         result : Browser & (Lookup & Sound) <- pointer_action(action, size, browser, lookup, sound)
         return pointer_out(result, Tty.set_mouse(lease, mouse), size, at, painted, keys)
 
-def pointer_routed(reply: Mouse.Response, session: Session) -> IO(Outcome):
-  match reply:
-    case Mouse.Response{mouse, +action}:
+def app_pointer(+action: Mouse.Action, +app: App.Menu, outside: Bool, mouse: Mouse.State, session: Session) -> IO(Outcome):
+  match action outside session:
+    case _ True{} Session{lease, size, at, painted, keys, browser, lookup, sound}:
+      show_app(App.Closed{}, Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound})
+    case Mouse.Click{Mouse.AppMenu{}} _ Session{lease, size, at, painted, keys, browser, lookup, sound}:
+      app_action(Mouse.AppMenu{}, app, Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound})
+    case Mouse.Click{Mouse.ImportPlaylists{}} _ _:
+      app_action(Mouse.ImportPlaylists{}, app, session)
+    case Mouse.Click{Mouse.QuitApp{}} _ _:
+      app_action(Mouse.QuitApp{}, app, session)
+    case _ _ _:
       pointer_dispatch(Mouse.row_click(action), action, mouse, session)
 
-def on_pointer(event: Mouse.PointerEvent, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: Browser, lookup: Lookup, +sound: Sound) -> IO(Outcome):
+def outside_press(event: Mouse.PointerEvent, opened: Bool, regions: List<&2, Mouse.Region>) -> Bool:
+  match event opened:
+    case Mouse.PointerDown{point} True{}:
+      Bool.not(Maybe.is_some(&2, Mouse.Region, Mouse.hit(regions, point)))
+    case _ _:
+      False{}
+
+def pointer_routed(reply: Mouse.Response, hovered: Maybe<&2, App.Menu>, modal: Bool, app: App.Menu, outside: Bool, session: Session) -> IO(Outcome):
+  match reply hovered modal session:
+    case Mouse.Response{mouse, _} Some{next} _ Session{lease, size, at, painted, keys, browser, lookup, sound}:
+      show_app(next, Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound})
+    case Mouse.Response{mouse, Mouse.ScrollBy{_, _}} _ True{} _:
+      pointer_dispatch(None{}, Mouse.NoneTaken{}, mouse, session)
+    case Mouse.Response{mouse, action} _ _ _:
+      app_pointer(action, app, outside, mouse, session)
+
+def on_pointer(+event: Mouse.PointerEvent, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: Browser, lookup: Lookup, +sound: Sound) -> IO(Outcome):
   match lease:
     case Tty.Lease{device, saved, input, output, +display}:
       match display:
-        case Tty.Display{_, mouse, _, _, _}:
+        case Tty.Display{_, mouse, _, _, _, +app}:
           +bar = player_bar(browser, sound)
           +playing = active_track(sound)
           view = to_view(browser, bar, playing)
-          +regions = clickable_regions(size, browser, view, Panel.geometry(Layout.frame(size), bar), bar, sound_notice(sound))
-          pointer_routed(Mouse.route(event, Mouse.reconcile(mouse, regions), regions), Session{Tty.Lease{device, saved, input, output, display}, size, resize_at, painted, keys, browser, lookup, sound})
+          +regions = clickable_regions(size, browser, app, view, Panel.geometry(Layout.frame(size), bar), bar, sound_notice(sound))
+          +modal = App.opened(app)
+          pointer_routed(Mouse.route(event, Mouse.reconcile(mouse, regions), regions), App.hover(event, regions), modal, app, outside_press(event, modal, regions),
+            Session{Tty.Lease{device, saved, input, output, display}, size, resize_at, painted, keys, browser, lookup, sound})
 
 def input_received(input: Tty.Input, size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, browser: Browser, lookup: Lookup, sound: Sound) -> IO(Outcome):
   match input:
@@ -869,7 +1028,7 @@ def input_received(input: Tty.Input, size: Layout.Viewport, resize_at: Nat, pain
     case Tty.Input{lease, Keys.Step{state, Some{Keys.Pointer{event}}}}:
       on_pointer(event, lease, size, resize_at, painted, state, browser, lookup, sound)
     case Tty.Input{lease, Keys.Step{state, Some{key}}}:
-      on_key(key, Tty.keyboard(lease), size, resize_at, painted, state, browser, lookup, sound)
+      keyboard(key, lease, size, resize_at, painted, state, browser, lookup, sound)
 
 def read_next(session: Session) -> IO(Outcome):
   match session:
@@ -905,30 +1064,37 @@ def draw_with_pointer(update: +Sigma<String, _ => Tty.Display>, frame: Frame.Pai
 
 def draw_overlay(update: Covers.Update, place: Artwork.Slot, view: View.View, item: Maybe<&2, Catalog.Entry>, geo: Panel.Geometry, +regions: List<&2, Mouse.Region>, now: Nat, current: Session) -> IO(Outcome):
   match update place current:
-    case Covers.Update{+next, image, player_image, erase, draw} Artwork.Slot{_, _, _, cover_rows, _} Session{Tty.Lease{device, saved, input, output, Tty.Display{Tty.Backgrounds{+black, +default_bg}, +mouse, +supported, +sent, _}}, +size, resize_at, painted, keys, browser, lookup, +sound}:
-      +display : Tty.Display = Tty.Display{Tty.Backgrounds{black, default_bg}, mouse, supported, sent, next}
+    case Covers.Update{+next, image, player_image, erase, draw} Artwork.Slot{_, _, _, cover_rows, _} Session{Tty.Lease{device, saved, input, output, Tty.Display{Tty.Backgrounds{+black, +default_bg}, +mouse, +supported, +sent, _, +app}}, +size, resize_at, painted, keys, browser, lookup, +sound}:
+      +display : Tty.Display = Tty.Display{Tty.Backgrounds{black, default_bg}, mouse, supported, sent, next, app}
       +background = View.dim_background(black, default_bg)
-      frame = View.render(size, view, background, geo, mouse, regions, sound_notice(sound), now, View.Details{item, cover_rows, image, background, player_image})
+      frame = App.paint(app, View.render(size, view, background, geo, mouse, regions, sound_notice(sound), now, View.Details{item, cover_rows, image, background, player_image}))
       draw_with_pointer(Tty.pointer_change(display, regions), frame, erase, draw, Session{Tty.Lease{device, saved, input, output, display}, size, resize_at, painted, keys, browser, lookup, sound})
+
+def lookup_selected_cover(browser: Browser) -> Bool:
+  match browser:
+    case Browser{History.Trail{_, History.Page{History.RecentPage{}, _}, _}, _, _, _}:
+      False{}
+    case _:
+      True{}
 
 def draw_view(lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, +painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: Browser, lookup: Lookup, +sound: Sound, +now: Nat) -> IO(Outcome):
   match lease:
-    case Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, old_mouse, pointer_supported, sent, +art}}:
+    case Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, old_mouse, pointer_supported, sent, +art, +app}}:
       do IO<Outcome>:
         +layout : Layout.Frame = Layout.frame(size)
         +bar : Panel.Bar = player_bar(browser, sound)
         +playing : Maybe<&2, Music.TrackId> = active_track(sound)
         +geo : Panel.Geometry = Panel.geometry(layout, bar)
         +view : View.View = to_view(browser, bar, playing)
-        +regions : List<&2, Mouse.Region> = clickable_regions(size, browser, view, geo, bar, sound_notice(sound))
+        +regions : List<&2, Mouse.Region> = clickable_regions(size, browser, app, view, geo, bar, sound_notice(sound))
         +mouse : Mouse.State = Mouse.reconcile(old_mouse, regions)
         +item : Maybe<&2, Catalog.Entry> = View.selected_entry(view)
         +place : Artwork.Slot = Artwork.slot(layout)
 
-        detail : Artwork.Box = Artwork.Box{place, View.artwork_source(item), ""}
-        cover : Artwork.Box = Artwork.Box{Panel.cover_slot(geo), Panel.cover_source(bar), Panel.cover_lookup(bar)}
+        detail : Artwork.Box = View.artwork_box(place, item, lookup_selected_cover(browser))
+        cover : Artwork.Box = Panel.cover_box(geo, bar)
         update : Covers.Update <- CoverLoader.update(art, Bool.not(Frame.same_viewport(painted, size)), detail, cover, now)
-        display : Tty.Display = Tty.Display{backgrounds, mouse, pointer_supported, sent, art}
+        display : Tty.Display = Tty.Display{backgrounds, mouse, pointer_supported, sent, art, app}
         draw_overlay(update, place, view, item, geo, regions, now, Session{Tty.Lease{device, saved, input, output, display}, size, resize_at, painted, keys, browser, lookup, sound})
 
 def fill_visible(+browser: Browser, lookup: Lookup, layout: Layout.Frame, usable: Bool, visible: Nat) -> IO(Browser & Lookup):
@@ -957,10 +1123,17 @@ def pulse(lease: Tty.Lease, size: Layout.Viewport, resize_at: Nat, painted: Mayb
         audio : Sound <- sound_poll(sound)
         pulse_draw(page, Tty.Lease{device, saved, input, output, display}, Tty.fit_size(display, size), resize_at, painted, keys, audio, now)
 
+def fit_app(usable: Bool, lease: Tty.Lease) -> Tty.Lease:
+  match usable:
+    case True{}:
+      lease
+    case False{}:
+      Tty.set_app_menu(lease, App.Closed{})
+
 def resized(result: Result<&2, &2, String, Layout.Viewport>, lease: Tty.Lease, +now: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, browser: Browser, lookup: Lookup, sound: Sound) -> IO(Outcome):
   match result:
-    case Done{size}:
-      pulse(lease, size, Nat.add(now, 250n), painted, keys, browser, lookup, sound, now)
+    case Done{+size}:
+      pulse(fit_app(Layout.usable(size), lease), size, Nat.add(now, 250n), painted, keys, browser, lookup, sound, now)
     case Fail{cause}:
       IO.pure(Outcome, ExitTui{lease, lookup, sound, 1, cause})
 
@@ -986,10 +1159,12 @@ def finish(result: Result<&2, &2, String, Unit>, code: U32, cause: String) -> IO
   match result code:
     case Done{_} 0:
       IO.pure(Unit, Unit{})
+    case Done{_} 130:
+      IO.die(Unit, 130, cause)
     case Done{_} status:
-      IO.die(Unit, status, cause)
+      Errors.die(Unit, "fullscreen terminal", status, cause)
     case Fail{cleanup} _:
-      IO.die(Unit, 1, cause ++ " " ++ cleanup)
+      Errors.die(Unit, "fullscreen cleanup", 1, cause ++ " " ++ cleanup)
 
 def close(lease: Tty.Lease, lookup: Lookup, sound: Sound, code: U32, cause: String) -> IO(Unit):
   match lookup sound:
@@ -1015,7 +1190,7 @@ def loop(fuel: Nat, outcome: Outcome) -> IO(Unit):
 def start(open: Result<&2, &1, String, Tty.Lease>, menu: Menu.Menu) -> IO(Unit):
   match open:
     case Fail{cause}:
-      IO.die(Unit, 1, cause)
+      Errors.die(Unit, "fullscreen startup", 1, cause)
     case Done{lease}:
       do IO<Unit>:
         replies : Chan(SearchReply) <- Chan.new(SearchReply, 1)
@@ -1025,19 +1200,19 @@ def start(open: Result<&2, &1, String, Tty.Lease>, menu: Menu.Menu) -> IO(Unit):
 def loaded(result: Result<&2, &2, String, Library.Library>, directory: String) -> IO(Unit):
   match result:
     case Fail{cause}:
-      IO.die(Unit, 1, "Library: " ++ cause)
+      Errors.die(Unit, "library startup", 1, "Library: " ++ cause)
     case Done{db}:
       do IO<Unit>:
         Cache.prepare_artwork()
-        input : File <- Terminal.open_stream("/dev/stdin", "r", "input")
-        output : File <- Terminal.open_stream("/dev/stdout", "a", "output")
+        input : File <- TerminalIO.open_stream("/dev/stdin", "r", "input")
+        output : File <- TerminalIO.open_stream("/dev/stdout", "a", "output")
         lease : Result<&2, &1, String, Tty.Lease> <- Tty.acquire(input, output)
         start(lease, Menu.init(directory, db))
 
 def open_directory(result: Result<&2, &2, String, String>) -> IO(Unit):
   match result:
     case Fail{cause}:
-      IO.die(Unit, 1, cause)
+      Errors.die(Unit, "library startup", 1, cause)
     case Done{+dir}:
       do IO<Unit>:
         db : Result<&2, &2, String, Library.Library> <- Store.load(dir)

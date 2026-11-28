@@ -124,6 +124,30 @@ def search_error(result: U32 & (String & String), expected: String) -> IO(Unit):
   (code, (out, err)) = result
   expect(U32.is_eq(code, 1) && String.is_empty(out) && String.eq(String.trim_end(err), expected), "Search did not preserve its transport failure (or retried when it should not).")
 
+def http_attempts(pair: File & Result<&1, &1, U32 & String, String>, expected: Nat) -> IO(Unit):
+  (file, result) = pair
+  do IO<Unit>:
+    File.close(file)
+    trace : String <- IO.try(String, IO.pure(Result<&1, &1, U32 & String, String>, result))
+    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), expected), "Unexpected retry count for an HTTP error.")
+
+def search_http(+fixtures: String, +binary: String) -> IO(Unit):
+  do IO<Unit>:
+    +path : String = binary ++ ".http-attempts"
+    empty : File <- IO.try(File, File.open(path, "w"))
+    File.close(empty)
+    +setting : String = "PLAYTONE_TEST_CURL_LOG=" ++ path
+    busy : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env", [fixture_path(fixtures), "PLAYTONE_TEST_IPV6=no", setting, binary, "--search", "http-busy"], "", 8192, 5000))
+    search_error(busy, "Search: YouTube Music search failed (curl exit 22): curl: (22) The requested URL returned error: 503")
+    busy_file : File <- IO.try(File, File.open(path, "r"))
+    busy_lines : File & Result<&1, &1, U32 & String, String> <- File.read(busy_file, 8192)
+    http_attempts(busy_lines, 7n)
+    denied : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env", [fixture_path(fixtures), "PLAYTONE_TEST_IPV6=no", setting, binary, "--search", "http-denied"], "", 8192, 5000))
+    search_error(denied, "Search: YouTube Music search failed (curl exit 22): curl: (22) The requested URL returned error: 403")
+    file : File <- IO.try(File, File.open(path, "r"))
+    lines : File & Result<&1, &1, U32 & String, String> <- File.read(file, 8192)
+    http_attempts(lines, 9n)
+
 def search_suite(+binaries: String, +binary: String) -> IO(Unit):
   do IO<Unit>:
     direct : U32 & (String & String) <- run_search(binaries, binary, "direct-ok", "yes")
@@ -139,6 +163,16 @@ def search_suite(+binaries: String, +binary: String) -> IO(Unit):
     search_error(ipv4, eof)
     tls : U32 & (String & String) <- run_search(binaries, binary, "bad-certificate", "yes")
     search_error(tls, "Search: YouTube Music search failed (curl exit 60): curl: (60) SSL certificate problem")
+    search_http(binaries, binary)
+
+def without_log(+binary: String, +sink: String, +wav: String) -> IO(Unit):
+  do IO<Unit>:
+    +state : String = "XDG_STATE_HOME=" ++ wav
+    +audio : String = "ALSA_CONFIG_PATH=" ++ sink
+    success : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env", [state, audio, binary, "--play-file", wav], "", 8192, 5000))
+    local_audio(success)
+    failure : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env", [state, audio, binary, "--play-file", wav ++ "/not-a-file"], "", 8192, 5000))
+    missing_audio(failure)
 
 def suite(+binary: String, +fixtures: String) -> IO(Unit):
   do IO<Unit>:
@@ -173,6 +207,7 @@ def suite(+binary: String, +fixtures: String) -> IO(Unit):
     invalid_track(invalid)
     missing : U32 & (String & String) <- launch(fixtures, sink, binary, ["--play-file", wav ++ "/not-a-file"], "")
     missing_audio(missing)
+    without_log(binary, sink, wav)
     search_suite(fixtures, binary)
     IO.print("CLI integration tests passed.")
 

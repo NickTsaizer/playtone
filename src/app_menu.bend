@@ -1,105 +1,104 @@
 import Base
 import ./frame.bend as Frame
-import ./layout.bend as Layout
 import ./mouse.bend as Mouse
 import ./terminal.bend as Terminal
 
 type Menu is Data:
-  Menu{open: Bool, selected: Nat}
+  Closed{}
+  OnImport{}
+  OnQuit{}
 
-type Choice is Data:
-  Toggle{}
-  Import{}
-  Quit{}
-
-def init() -> Menu:
-  Menu{False{}, 0n}
-
-def close() -> Menu:
-  init()
+def opened(menu: Menu) -> Bool:
+  match menu:
+    case Closed{}:
+      False{}
+    case _:
+      True{}
 
 def toggle(menu: Menu) -> Menu:
   match menu:
-    case Menu{False{}, _}:
-      Menu{True{}, 0n}
+    case Closed{}:
+      OnImport{}
     case _:
-      close()
+      Closed{}
 
-def move(down: Bool, menu: Menu) -> Menu:
+def selection(menu: Menu) -> Mouse.Target:
   match menu:
-    case Menu{True{}, 0n}:
-      Menu{True{}, Bool.pick(Nat, down, 1n, 1n)}
-    case Menu{True{}, _}:
-      Menu{True{}, Bool.pick(Nat, down, 1n, 0n)}
+    case OnImport{}:
+      Mouse.ImportPlaylists{}
+    case OnQuit{}:
+      Mouse.QuitApp{}
+    case Closed{}:
+      Mouse.AppMenu{}
+
+def title() -> String:
+  "≡ playtone"
+
+def column() -> Nat:
+  2n
+
+def left_margin() -> Nat:
+  Nat.sub(column(), 1n)
+
+def title_width() -> Nat:
+  Frame.width(title())
+
+def label(target: Mouse.Target) -> String:
+  match target:
+    case Mouse.ImportPlaylists{}:
+      " Import playlists"
+    case Mouse.QuitApp{}:
+      " Quit"
     case _:
-      menu
+      title()
 
-def choice(menu: Menu) -> Choice:
-  match menu:
-    case Menu{True{}, 0n}:
-      Import{}
-    case Menu{True{}, _}:
-      Quit{}
-    case _:
-      Toggle{}
+def option_width() -> Nat:
+  Nat.add(Frame.width(label(Mouse.ImportPlaylists{})), 1n)
 
-def button() -> Mouse.Span:
-  Mouse.Span{1n, 1n, 10n}
-
-def row(index: Nat) -> Mouse.Span:
-  Mouse.Span{1n, Nat.add(2n, index), 18n}
+def button() -> Mouse.Region:
+  Mouse.Region{Mouse.AppMenu{}, Mouse.Span{column(), 1n, title_width()}, Mouse.Button{}}
 
 def regions(menu: Menu) -> List<&2, Mouse.Region>:
   match menu:
-    case Menu{False{}, _}:
-      [Mouse.Region{Mouse.AppMenu{}, button(), Mouse.Button{}}]
-    case Menu{True{}, _}:
-      [Mouse.Region{Mouse.AppMenu{}, button(), Mouse.Button{}},
-        Mouse.Region{Mouse.ImportPlaylists{}, row(0n), Mouse.Button{}},
-        Mouse.Region{Mouse.QuitApp{}, row(1n), Mouse.Button{}}]
+    case Closed{}:
+      [button()]
+    case _:
+      Mouse.Region{Mouse.ImportPlaylists{}, Mouse.Span{column(), 2n, option_width()}, Mouse.Button{}} <>
+        Mouse.Region{Mouse.QuitApp{}, Mouse.Span{column(), 3n, option_width()}, Mouse.Button{}} <> [button()]
 
-def target_choice(target: Mouse.Target) -> Maybe<&2, Choice>:
-  match target:
-    case Mouse.AppMenu{}:
-      Some{Toggle{}}
-    case Mouse.ImportPlaylists{}:
-      Some{Import{}}
-    case Mouse.QuitApp{}:
-      Some{Quit{}}
+def hovered_item(region: Maybe<&2, Mouse.Region>) -> Maybe<&2, Menu>:
+  match region:
+    case Some{Mouse.Region{Mouse.ImportPlaylists{}, _, _}}:
+      Some{OnImport{}}
+    case Some{Mouse.Region{Mouse.QuitApp{}, _, _}}:
+      Some{OnQuit{}}
     case _:
       None{}
 
-def style(selected: Bool) -> String:
-  Bool.pick(String, selected,
-    Terminal.bg_index(6) ++ Terminal.csi("30m") ++ Terminal.csi("1m"),
-    Terminal.bg_index(0) ++ Terminal.csi("37m"))
+def hover(event: Mouse.PointerEvent, targets: List<&2, Mouse.Region>) -> Maybe<&2, Menu>:
+  match event:
+    case Mouse.Hover{point}:
+      hovered_item(Mouse.hit(targets, point))
+    case _:
+      None{}
 
-def row_cells(selected: Bool, text: String) -> String:
-  style(selected) ++ Frame.fit(18n, text) ++ Terminal.csi("0m")
+def cells(width: Nat, selected: Bool, text: String) -> String:
+  style = Bool.pick(String, selected, Terminal.bg_index(6) ++ Terminal.csi("30;1m"), Terminal.bg_index(8) ++ Terminal.csi("37m"))
+  Terminal.csi(Nat.show(column()) ++ "G") ++ style ++ Frame.fit(width, text) ++ Terminal.csi("0m")
 
-def overlay(width: Nat, menu: Menu) -> List<&2, String>:
-  match menu:
-    case Menu{False{}, _}:
-      []
-    case Menu{True{}, selected}:
-      [Terminal.bg_index(0) ++ String.repeat(" ", width) ++ Terminal.csi("0m"),
-        Frame.fit(width, row_cells(Nat.is_eq(selected, 0n), " Import playlists")),
-        Frame.fit(width, row_cells(Nat.is_eq(selected, 1n), " Quit"))]
-
-def replace(before: Nat, additions: List<&2, String>, rows: List<&2, String>) -> List<&2, String>:
-  match before additions rows:
-    case 0n Nil{} _:
+def overlay(menu: Menu, rows: List<&2, String>) -> List<&2, String>:
+  match menu rows:
+    case Closed{} _:
       rows
-    case 0n item <> tail _ <> rest:
-      item <> replace(0n, tail, rest)
-    case 1n+left _ item <> rest:
-      item <> replace(left, additions, rest)
-    case _ _ _:
+    case +active top <> first <> second <> rest:
+      +selected = selection(active)
+      top <>
+        (first ++ cells(option_width(), Mouse.same(selected, Mouse.ImportPlaylists{}), label(Mouse.ImportPlaylists{}))) <>
+        (second ++ cells(option_width(), Mouse.same(selected, Mouse.QuitApp{}), label(Mouse.QuitApp{}))) <> rest
+    case _ _:
       rows
 
-def paint(frame: Frame.Painted, menu: Menu) -> Frame.Painted:
+def paint(menu: Menu, frame: Frame.Painted) -> Frame.Painted:
   match frame:
     case Frame.Painted{size, rows}:
-      match size:
-        case Layout.Viewport{width, _}:
-          Frame.Painted{size, replace(0n, overlay(width, menu), rows)}
+      Frame.Painted{size, overlay(menu, rows)}

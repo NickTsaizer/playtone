@@ -1,4 +1,5 @@
 import Base
+import ./errors.bend as Errors
 import ./color.bend as Color
 import ./palette.bend as Palette
 import ./terminal.bend as Terminal
@@ -148,11 +149,18 @@ def collect(fuel: Nat, state: ReadState, +deadline: Nat) -> IO(ReadState):
     case _ result:
       IO.pure(ReadState, result)
 
+def probe_failure(code: U32, cause: String) -> IO(Probe):
+  match code:
+    case 130:
+      IO.die(Probe, 130, cause)
+    case error:
+      Errors.die(Probe, "palette probe", error, cause)
+
 def abort(input: File, output: File, code: U32, cause: String) -> IO(Probe):
   do IO<Probe>:
     File.close(input)
     File.close(output)
-    IO.die(Probe, code, cause)
+    probe_failure(code, cause)
 
 def captured(capture: Palette.Capture, input: File, output: File) -> IO(Probe):
   match capture:
@@ -175,7 +183,7 @@ def restore_result(restored: ProcessResult, result: ReadState, output: File) -> 
     case ProcessResult{0, _, _}:
       finish(result, output)
     case ProcessResult{code, _, cause}:
-      IO.die(Probe, code, "Could not restore terminal settings: " ++ cause)
+      Errors.die(Probe, "palette cleanup", code, "Could not restore terminal settings: " ++ cause)
 
 def restore(device: String, saved: String, state: ReadState, output: File) -> IO(Probe):
   do IO<Probe>:

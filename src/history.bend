@@ -24,6 +24,7 @@ type Location is Data:
   SearchPage{query: String}
   BrowsePage{title: String}
   LocalPage{target: Library.Target}
+  RecentPage{}
 
 type Page is Data:
   Page{location: Location, content: Content}

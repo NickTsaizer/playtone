@@ -1,4 +1,5 @@
 import Base
+import ./app_menu.bend as App
 import ./cover_state.bend as Artwork
 import ./color.bend as Color
 import ./graphics.bend as Graphics
@@ -13,7 +14,7 @@ type Backgrounds is Data:
   Backgrounds{black: Maybe<&2, Color.Rgb>, default_bg: Maybe<&2, Color.Rgb>}
 
 type Display is Data:
-  Display{backgrounds: Backgrounds, mouse: Mouse.State, pointer_supported: Bool, sent: Mouse.Shape, artwork: Artwork.State}
+  Display{backgrounds: Backgrounds, mouse: Mouse.State, pointer_supported: Bool, sent: Mouse.Shape, artwork: Artwork.State, app_menu: App.Menu}
 
 type InputQueue is Type:
   InputQueue{file: File, ready: List<&2, Keys.Key>}
@@ -54,27 +55,37 @@ def read(lease: Lease, state: Keys.State) -> IO(Input):
       IO.pure(Input, queued(device, saved, input, output, display, Keys.Batch{state, events}))
 
 def initial_display(art: Artwork.State) -> Display:
-  Display{Backgrounds{None{}, None{}}, Mouse.init(), False{}, Mouse.Default{}, art}
+  Display{Backgrounds{None{}, None{}}, Mouse.init(), False{}, Mouse.Default{}, art, App.Closed{}}
 
 def with_mouse(display: Display, mouse: Mouse.State) -> Display:
   match display:
-    case Display{backgrounds, _, supported, sent, art}:
-      Display{backgrounds, mouse, supported, sent, art}
+    case Display{backgrounds, _, supported, sent, art, app}:
+      Display{backgrounds, mouse, supported, sent, art, app}
 
 def set_mouse(lease: Lease, mouse: Mouse.State) -> Lease:
   match lease:
     case Lease{device, saved, input, output, display}:
       Lease{device, saved, input, output, with_mouse(display, mouse)}
 
+def app_menu(display: Display) -> App.Menu:
+  match display:
+    case Display{_, _, _, _, _, app}:
+      app
+
+def set_app_menu(lease: Lease, app: App.Menu) -> Lease:
+  match lease:
+    case Lease{device, saved, input, output, Display{backgrounds, Mouse.State{point, _, _}, supported, sent, art, _}}:
+      Lease{device, saved, input, output, Display{backgrounds, Mouse.State{point, None{}, None{}}, supported, sent, art, app}}
+
 def fit_size(display: Display, size: Layout.Viewport) -> Layout.Viewport:
   match display:
-    case Display{_, _, _, _, art}:
+    case Display{_, _, _, _, art, _}:
       Layout.guard_sixel(size, Artwork.sixel_only(art))
 
 def keyboard(lease: Lease) -> Lease:
   match lease:
-    case Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art}}:
-      Lease{device, saved, input, output, Display{backgrounds, Mouse.clear_clicks(mouse), supported, sent, art}}
+    case Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art, app}}:
+      Lease{device, saved, input, output, Display{backgrounds, Mouse.clear_clicks(mouse), supported, sent, art, app}}
 
 def pop_pointer(shape: Mouse.Shape) -> String:
   match shape:
@@ -92,10 +103,10 @@ def push_pointer(shape: Mouse.Shape) -> String:
 
 def pointer_change(+display: Display, regions: List<&2, Mouse.Region>) -> +Sigma<String, _ => Display>:
   match display:
-    case Display{backgrounds, +mouse, +supported, +sent, art}:
+    case Display{backgrounds, +mouse, +supported, +sent, art, app}:
       +next = Bool.pick(Mouse.Shape, supported, Mouse.pointer(mouse, regions), Mouse.Default{})
       +text = Bool.pick(String, Mouse.same_shape(sent, next), "", pop_pointer(sent) ++ push_pointer(next))
-      (text, Display{backgrounds, mouse, supported, next, art})
+      (text, Display{backgrounds, mouse, supported, next, art, app})
 
 def update_backgrounds(reply: Palette.Reply, backgrounds: Backgrounds) -> Backgrounds:
   match reply backgrounds:
@@ -108,15 +119,15 @@ def update_backgrounds(reply: Palette.Reply, backgrounds: Backgrounds) -> Backgr
 
 def record_reply(lease: Lease, reply: Palette.Reply) -> Lease:
   match lease reply:
-    case Lease{device, saved, input, output, Display{backgrounds, mouse, _, sent, art}} Palette.PointerReport{supported}:
-      Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art}}
-    case Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art}} other:
-      Lease{device, saved, input, output, Display{update_backgrounds(other, backgrounds), mouse, supported, sent, art}}
+    case Lease{device, saved, input, output, Display{backgrounds, mouse, _, sent, art, app}} Palette.PointerReport{supported}:
+      Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art, app}}
+    case Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art, app}} other:
+      Lease{device, saved, input, output, Display{update_backgrounds(other, backgrounds), mouse, supported, sent, art, app}}
 
 def record_graphics(lease: Lease, reply: Graphics.Reply) -> Lease:
   match lease:
-    case Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art}}:
-      Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, Artwork.observe(art, reply)}}
+    case Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, art, app}}:
+      Lease{device, saved, input, output, Display{backgrounds, mouse, supported, sent, Artwork.observe(art, reply), app}}
 
 def size_parsed(size: Maybe<&2, Layout.Viewport>) -> Result<&2, &2, String, Layout.Viewport>:
   match size:
@@ -170,7 +181,7 @@ def show_leave(result: File & Result<&1, &1, U32 & String, Unit>, restored: Prob
 
 def release(lease: Lease) -> IO(Result<&2, &2, String, Unit>):
   match lease:
-    case Lease{device, saved, InputQueue{input, _}, output, Display{_, _, _, shape, art}}:
+    case Lease{device, saved, InputQueue{input, _}, output, Display{_, _, _, shape, art, _}}:
       do IO<Result<&2, &2, String, Unit>>:
         erase : String <- Artwork.close(art)
         File.close(input)

@@ -7,6 +7,8 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include "error_log.h"
 
 #define COVER_DOWNLOAD_MAX (2u * 1024 * 1024)
 
@@ -52,11 +54,59 @@ static void cover_init_curl(void) {
   cover_curl_status = curl_global_init(CURL_GLOBAL_DEFAULT);
 }
 
-static bool cover_fetch(const char *url, CoverBuffer *input) {
-  if (!*url || strlen(url) > 2048) return false;
-  if (pthread_once(&cover_curl_once, cover_init_curl) || cover_curl_status != CURLE_OK) return false;
+static bool cover_retry(CURLcode code, long status) {
+  switch (code) {
+    case CURLE_OK:
+      return status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
+    case CURLE_COULDNT_RESOLVE_PROXY:
+    case CURLE_COULDNT_RESOLVE_HOST:
+    case CURLE_COULDNT_CONNECT:
+    case CURLE_PARTIAL_FILE:
+    case CURLE_OPERATION_TIMEDOUT:
+    case CURLE_GOT_NOTHING:
+    case CURLE_SEND_ERROR:
+    case CURLE_RECV_ERROR:
+    case CURLE_HTTP2_STREAM:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool cover_problem(const char *track, const char *cause) {
+  char detail[256];
+  snprintf(detail, sizeof(detail), "Track %s: %s", track, cause);
+  error_log_append("artwork", detail);
+  return false;
+}
+
+static bool cover_transfer(CURL *curl, CoverBuffer *input, const char *track) {
+  for (unsigned attempt = 0; ; ++attempt) {
+    input->size = 0;
+    CURLcode result = curl_easy_perform(curl);
+    long status = 0;
+    if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    if (result == CURLE_OK && status == 200) {
+      return input->size != 0 || cover_problem(track, "Empty HTTP response.");
+    }
+    if (attempt == 5 || input->failed || !cover_retry(result, status)) {
+      char cause[160];
+      if (result == CURLE_OK) snprintf(cause, sizeof(cause), "Download failed (HTTP %ld).", status);
+      else snprintf(cause, sizeof(cause), "Download failed (curl %d): %s", result, curl_easy_strerror(result));
+      return cover_problem(track, cause);
+    }
+    const struct timespec delay = {0, (long)(attempt + 1) * 80000000L};
+    nanosleep(&delay, NULL);
+  }
+}
+
+static bool cover_fetch(const char *url, CoverBuffer *input, const char *track) {
+  if (!*url || strlen(url) > 2048) return cover_problem(track, "Invalid artwork URL.");
+  if (pthread_once(&cover_curl_once, cover_init_curl) || cover_curl_status != CURLE_OK) {
+    return cover_problem(track, "Could not initialize libcurl.");
+  }
   CURL *curl = curl_easy_init();
-  if (!curl) return false;
+  if (!curl) return cover_problem(track, "Could not allocate a libcurl handle.");
 
   // The protocol bitmask also works with older libcurl headers.
 #pragma GCC diagnostic push
@@ -69,10 +119,8 @@ static bool cover_fetch(const char *url, CoverBuffer *input) {
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4000L) == CURLE_OK &&
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)COVER_DOWNLOAD_MAX) == CURLE_OK &&
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cover_receive) == CURLE_OK &&
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, input) == CURLE_OK &&
-    curl_easy_perform(curl) == CURLE_OK;
-  long status = 0;
-  ok = ok && curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) == CURLE_OK && status == 200;
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, input) == CURLE_OK;
+  ok = ok ? cover_transfer(curl, input, track) : cover_problem(track, "Could not configure artwork download.");
   curl_easy_cleanup(curl);
   if (!ok || !input->size) return false;
   memset(input->bytes + input->size, 0, AV_INPUT_BUFFER_PADDING_SIZE);

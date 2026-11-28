@@ -10,17 +10,21 @@ def eof() -> IO(Unit):
 def succeed() -> IO(Unit):
   IO.print("{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[]}}}")
 
-def respond_ipv4(fails: Bool, closed: Bool, direct: Bool, retry: Bool) -> IO(Unit):
-  match fails closed direct retry:
-    case True{} _ _ _:
+def respond_ipv4(fails: Bool, closed: Bool, direct: Bool, retry: Bool, busy: Bool, denied: Bool) -> IO(Unit):
+  match fails closed direct retry busy denied:
+    case True{} _ _ _ _ _:
       fail(28, "curl: (28) IPv4 connection timed out")
-    case _ True{} _ _:
+    case _ True{} _ _ _ _:
       eof()
-    case _ _ True{} _:
+    case _ _ True{} _ _ _:
       succeed()
-    case _ _ _ True{}:
+    case _ _ _ True{} _ _:
       succeed()
-    case _ _ _ _:
+    case _ _ _ _ True{} _:
+      fail(22, "curl: (22) The requested URL returned error: 503\nplaytone-http:503")
+    case _ _ _ _ _ True{}:
+      fail(22, "curl: (22) The requested URL returned error: 403\nplaytone-http:403")
+    case _ _ _ _ _ _:
       fail(99, "Unexpected IPv4 search.")
 
 def respond_ipv6(direct: Bool, retry: Bool, fails: Bool, bad_cert: Bool) -> IO(Unit):
@@ -186,7 +190,7 @@ def respond(valid: Bool, browse: Bool, fixture: String, ipv4: Bool, +request: St
     case True{} True{} _ _:
       browse_reply(String.contains(request, "\"continuation\":\"fill-window\""), String.contains(request, "\"continuation\":\"next-window\""), request)
     case True{} False{} "" True{}:
-      respond_ipv4(String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"ipv4-eof\""), String.contains(request, "\"query\":\"direct-ipv4\""), String.contains(request, "\"query\":\"retry-ok\""))
+      respond_ipv4(String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"ipv4-eof\""), String.contains(request, "\"query\":\"direct-ipv4\""), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"http-busy\""), String.contains(request, "\"query\":\"http-denied\""))
     case True{} False{} "" False{}:
       respond_ipv6(String.contains(request, "\"query\":\"direct-ok\""), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"bad-certificate\""))
     case True{} False{} query _:
