@@ -1,0 +1,173 @@
+import Base
+import ../src/catalog.bend as Catalog
+import ../src/history.bend as History
+import ../src/keys.bend as Keys
+import ../src/library.bend as Library
+import ../src/result_rows.bend as Rows
+import ../src/ytmusic.bend as Music
+
+def completed(page: History.Page) -> IO(Unit):
+  match page:
+    case History.Page{History.SearchPage{"query"}, History.Found{_ <> Nil{}, 0n, 0n, "", History.Exhausted{}}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Forward did not restore the result loaded while away.")
+
+def unchanged(trail: History.Trail) -> IO(Unit):
+  match trail:
+    case History.Trail{_, History.Page{History.SearchPage{"new"}, History.Awaiting{2n}}, Nil{}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "A discarded branch overwrote the new query or returned to Forward history.")
+
+def same_offset(ok: Bool) -> IO(Unit):
+  match ok:
+    case True{}:
+      IO.pure(Unit, Unit{})
+    case False{}:
+      IO.die(Unit, 1, "Scrolling did not preserve or adjust the offset as required by the viewport.")
+
+def positioned(page: History.Page, offset: Nat) -> IO(Unit):
+  match page:
+    case History.Page{History.SearchPage{"query"}, History.Found{_, 4n, first, _, _}}:
+      same_offset(Nat.is_eq(first, offset))
+    case _:
+      IO.die(Unit, 1, "Returning to a page lost its selected row.")
+
+def failure_content(page: History.Page) -> IO(Unit):
+  match page:
+    case History.Page{History.SearchPage{"query"}, History.Rejected{"offline"}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Provider failure was lost or turned into empty results.")
+
+def empty_content(page: History.Page) -> IO(Unit):
+  match page:
+    case History.Page{History.SearchPage{"query"}, History.Found{Nil{}, 0n, 0n, "", History.Exhausted{}}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Empty results were not retained as a distinct loaded page.")
+
+def staged(result: Maybe<&2, +Sigma<Catalog.Continuation, _ => History.Trail>>) -> IO(History.Trail):
+  match result:
+    case Some{(Catalog.Continuation{"next"}, trail)}:
+      IO.pure(History.Trail, trail)
+    case _:
+      IO.die(History.Trail, 1, "Expected the saved continuation to be requested.")
+
+def no_request(result: Maybe<&2, +Sigma<Catalog.Continuation, _ => History.Trail>>, message: String) -> IO(Unit):
+  match result:
+    case None{}:
+      IO.pure(Unit, Unit{})
+    case Some{_}:
+      IO.die(Unit, 1, message)
+
+def last_row(row: Maybe<&2, Catalog.Entry>) -> IO(Unit):
+  match row:
+    case Some{Catalog.Song{Music.Track{Music.TrackId{"PLNEXT00001"}, _, _, _, _, _}}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "A continuation did not append its new track after the existing rows.")
+
+def loaded_page(page: History.Page) -> IO(Unit):
+  match page:
+    case History.Page{_, History.Found{+items, 0n, 3n, note, History.Exhausted{}}}:
+      do IO<Unit>:
+        same_offset(Nat.is_eq(List.length(&2, Catalog.Entry, items), 7n) && String.eq(note, "YouTube Music repeated a playlist continuation."))
+        last_row(List.last(&2, Catalog.Entry, items))
+    case _:
+      IO.die(Unit, 1, "Continuation changed the viewport or failed to stop on a repeated token.")
+
+def appended(trail: History.Trail) -> IO(Unit):
+  match trail:
+    case History.Trail{_, History.Page{History.StartPage{}, History.Welcome{}}, [page]}:
+      loaded_page(page)
+    case _:
+      IO.die(Unit, 1, "Continuation selected a page in Forward history.")
+
+def paging(+row: Catalog.Entry) -> IO(Unit):
+  do IO<Unit>:
+    +rows : List<&2, Catalog.Entry> = List.replicate(Catalog.Entry, 6n, row)
+    +next : Maybe<&2, Catalog.Continuation> = Some{Catalog.Continuation{"next"}}
+    +trail : History.Trail = History.push(History.initial(), History.Page{History.BrowsePage{"Playlist"}, History.found(Catalog.PlaylistRows{rows, next, ""})})
+    no_request(History.request_more(trail, 1n, 1n, True{}), "Playlist requested more before approaching its end.")
+    +scrolled : History.Trail = History.position(trail, Library.empty(), History.ScrollList{True{}}, 1n)
+    +pending : History.Trail <- staged(History.request_more(scrolled, 1n, 1n, True{}))
+    no_request(History.request_more(pending, 9n, 1n, True{}), "Playlist repeated an in-flight request.")
+
+    +failed : History.Trail = History.resolve(pending, 1n, Catalog.SearchFailed{"offline"})
+    no_request(History.request_more(failed, 2n, 10n, False{}), "A failed continuation was retried without user input.")
+    retry : History.Trail <- staged(History.request_more(failed, 2n, 1n, True{}))
+    +away : History.Trail = History.back(retry)
+    +new : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"PLNEXT00001"}, "Next", "Artist", None{}, None{}, None{}}}
+    +answer : Catalog.Search = Catalog.PlaylistRows{[new], next, ""}
+    still_pending : History.Trail = History.resolve(away, 1n, answer)
+    appended(History.resolve(still_pending, 2n, answer))
+
+def mixed_cursor(page: History.Page, +index: Nat, +first: Nat) -> IO(Unit):
+  match page:
+    case History.Page{_, History.Found{_, chosen, offset, _, _}}:
+      same_offset(Nat.is_eq(index, chosen) && Nat.is_eq(first, offset))
+    case _:
+      IO.die(Unit, 1, "Mixed results disappeared during navigation.")
+
+def padding(rows: List<&2, Rows.Lane>) -> IO(Unit):
+  match rows:
+    case Rows.Padding{0n} <> Rows.Label{0n, Catalog.Artist{_, _, _}} <> Rows.Padding{0n} <> Rows.Label{1n, Catalog.Song{_}} <> Rows.Padding{2n} <> Rows.Label{2n, Catalog.Playlist{_, _, _}} <> Rows.Padding{2n} <> Rows.Label{3n, Catalog.Song{_}} <> Nil{}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Padding lost its artist or playlist selection index.")
+
+def single_row(rows: List<&2, Rows.Lane>) -> IO(Unit):
+  match rows:
+    case [Rows.Label{0n, Catalog.Artist{_, _, _}}]:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Padding hid the result in a one-row viewport.")
+
+def mixed(+song: Catalog.Entry) -> IO(Unit):
+  do IO<Unit>:
+    +artist : Catalog.Entry = Catalog.Artist{Catalog.ArtistId{"UCabcdefghijklmnopqrstuv"}, "Artist", ""}
+    +playlist : Catalog.Entry = Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "Playlist", ""}
+    +items : List<&2, Catalog.Entry> = [artist, song, playlist, song]
+    padding(Rows.visible(items, 0n, 8n))
+    single_row(Rows.visible(items, 0n, 1n))
+    single_row(Rows.visible(items, 2n, 1n))
+
+    +db : Library.Library = Library.empty()
+    start : History.Trail = History.push(History.initial(), History.Page{History.SearchPage{"mixed"}, History.found(Catalog.Rows{items})})
+    +scrolled : History.Trail = History.position(start, db, History.ScrollList{True{}}, 3n)
+    mixed_cursor(History.current(scrolled), 0n, 3n)
+    +track : History.Trail = History.position(scrolled, db, History.SelectRow{Keys.Down{}}, 3n)
+    mixed_cursor(History.current(track), 1n, 3n)
+    +listed : History.Trail = History.position(track, db, History.SelectRow{Keys.PageDown{}}, 3n)
+    mixed_cursor(History.current(listed), 2n, 4n)
+    +short : History.Trail = History.position(track, db, History.SelectRow{Keys.Down{}}, 2n)
+    mixed_cursor(History.current(short), 2n, 4n)
+    +bottom : History.Trail = History.position(listed, db, History.SelectRow{Keys.PageDown{}}, 3n)
+    mixed_cursor(History.current(bottom), 3n, 5n)
+    again : History.Trail = History.position(History.forward(History.back(bottom)), db, History.SelectRow{Keys.PageUp{}}, 3n)
+    mixed_cursor(History.current(again), 2n, 4n)
+
+def main() -> IO(Unit):
+  do IO<Unit>:
+    +row : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Title", "Artist", None{}, None{}, None{}}}
+    +pending : History.Trail = History.push(History.initial(), History.Page{History.SearchPage{"query"}, History.Awaiting{1n}})
+    +away : History.Trail = History.back(pending)
+    completed(History.current(History.forward(History.resolve(away, 1n, Catalog.Rows{[row]}))))
+    unchanged(History.resolve(History.push(away, History.Page{History.SearchPage{"new"}, History.Awaiting{2n}}), 1n, Catalog.Rows{[row]}))
+
+    +result : History.Trail = History.resolve(pending, 1n, Catalog.Rows{List.replicate(Catalog.Entry, 6n, row)})
+    +db : Library.Library = Library.empty()
+    selected : History.Trail = History.position(History.position(result, db, History.SelectRow{Keys.End{}}, 2n), db, History.SelectRow{Keys.Up{}}, 2n)
+    +restored : History.Trail = History.forward(History.back(selected))
+    positioned(History.current(History.position(restored, db, History.ClampList{}, 2n)), 4n)
+    positioned(History.current(History.position(restored, db, History.ClampList{}, 6n)), 0n)
+    offscreen : History.Trail = History.position(restored, db, History.ScrollList{False{}}, 2n)
+    positioned(History.current(History.position(offscreen, db, History.ClampList{}, 2n)), 1n)
+
+    failure_content(History.current(History.resolve(pending, 1n, Catalog.SearchFailed{"offline"})))
+    empty_content(History.current(History.resolve(pending, 1n, Catalog.Rows{[]})))
+    paging(row)
+    mixed(row)
+    IO.print("History contract tests passed.")
