@@ -94,9 +94,9 @@ def check_capture(queue: Controls.Queue) -> IO(Unit):
 
 def verify_capture() -> IO(Unit):
   check_capture(Controls.capture([
-    Catalog.Artist{Catalog.ArtistId{"fixture"}, "Artist", ""},
+    Catalog.Artist{Catalog.ArtistId{"fixture"}, "Artist", "", None{}},
     Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "First", "", None{}, None{}, None{}}},
-    Catalog.Playlist{Catalog.PlaylistId{"fixture"}, "Playlist", ""},
+    Catalog.Playlist{Catalog.PlaylistId{"fixture"}, "Playlist", "", None{}},
     Catalog.Song{Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Second", "", None{}, None{}, None{}}}], 3n))
 
 def main() -> IO(Unit):

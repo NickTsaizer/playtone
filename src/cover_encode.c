@@ -167,7 +167,8 @@ static AVFrame *cover_read_or_download(const CoverWork *cover) {
   AVFrame *frame = pt_catalog_cover(dir, cover->track, cover->url, &input, &error);
   free(input.bytes);
   if (error) cover_problem(cover->track, strerror(error));
-  if (!frame && !error) frame = pt_embedded_cover(dir, cover->track, cover->rate);
+  if (!frame && !error && strlen(cover->track) == 11 && pt_id(cover->track))
+    frame = pt_embedded_cover(dir, cover->track, cover->rate);
   close(dir);
   return frame;
 }
@@ -214,7 +215,7 @@ static Term cover_run(Env e, Term *fields, IoWork *work) {
   cover->directory = io_cstr(e, fields[0], &length);
   cover->track = io_cstr(e, fields[1], &length);
   if (!valid_url || !width || cover->inset >= height || width > 4096 || height > 4096 ||
-      (uint64_t)width * height > COVER_PIXEL_MAX || length != 11 || !pt_id(cover->track) ||
+      (uint64_t)width * height > COVER_PIXEL_MAX || length > 128 || !pt_art_id(cover->track) ||
       (!kitty_id && (colors < 2 || colors > 128))) {
     work->data = (void *)cover;
     work->made = 0;

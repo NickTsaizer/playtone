@@ -8,6 +8,7 @@ type PointerEvent is Data:
   PointerDown{point: Point}
   Drag{point: Point}
   Release{point: Point}
+  RightClick{point: Point}
   Wheel{down: Bool, point: Point}
 
 type Span is Data:
@@ -18,6 +19,10 @@ type Target is Data:
   AppMenu{}
   ImportPlaylists{}
   QuitApp{}
+  Search{}
+  Back{}
+  Forward{}
+  ContextItem{index: Nat}
   Previous{}
   Toggle{}
   Next{}
@@ -42,6 +47,7 @@ type State is Data:
 type Action is Data:
   NoneTaken{}
   Click{target: Target}
+  ContextClick{target: Maybe<&2, Target>, point: Point}
   Slide{target: Target, cell: Nat, width: Nat, commit: Bool}
   ScrollBy{down: Bool, point: Point}
 
@@ -80,6 +86,14 @@ def same(left: Target, right: Target) -> Bool:
       True{}
     case QuitApp{} QuitApp{}:
       True{}
+    case Search{} Search{}:
+      True{}
+    case Back{} Back{}:
+      True{}
+    case Forward{} Forward{}:
+      True{}
+    case ContextItem{a} ContextItem{b}:
+      Nat.is_eq(a, b)
     case Seek{a} Seek{b}:
       Nat.is_eq(a, b)
     case Previous{} Previous{}:
@@ -154,6 +168,13 @@ def click_at(inside: Bool, target: Target) -> Action:
     case False{}:
       NoneTaken{}
 
+def target_of(region: Maybe<&2, Region>) -> Maybe<&2, Target>:
+  match region:
+    case Some{Region{target, _, _}}:
+      Some{target}
+    case None{}:
+      None{}
+
 def release(capture: Maybe<&2, Region>, +point: Point, current: Maybe<&2, Region>) -> Action:
   match capture:
     case Some{Region{+target, _, Button{}}}:
@@ -190,6 +211,8 @@ def route(event: PointerEvent, state: State, regions: List<&2, Region>) -> Respo
       Response{State{Some{point}, None{}, last}, NoneTaken{}}
     case Wheel{down, +point} State{_, capture, _}:
       Response{State{Some{point}, capture, None{}}, ScrollBy{down, point}}
+    case RightClick{+point} _:
+      Response{State{Some{point}, None{}, None{}}, ContextClick{target_of(hit(regions, point)), point}}
 
 def row_click(action: Action) -> Maybe<&2, Target>:
   match action:

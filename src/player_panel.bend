@@ -58,7 +58,7 @@ def volume_icon() -> String:
 
 def geometry(layout: Layout.Frame, bar: Bar) -> Geometry:
   match layout bar:
-    case Layout.Frame{+width, +height, _, _} Bar{_, _, _, _, elapsed, total, _, _}:
+    case Layout.Frame{+width, +height, _, _} Bar{+track, _, _, _, elapsed, total, _, _}:
       +cover = Bool.pick(Nat, Nat.is_le(56n, width) && Nat.is_le(9n, height), 10n, 0n)
       +controls = Nat.sub(height, 3n)
       +prev_width = Frame.width(previous_icon())
@@ -71,7 +71,9 @@ def geometry(layout: Layout.Frame, bar: Bar) -> Geometry:
       +next = Nat.add(Nat.add(play, play_width), gap)
 
       +volume_target = Nat.min(8n, Nat.div(width, 6n))
-      +after_options = Nat.add(Nat.add(next, next_width), Frame.width(options() ++ volume_icon()))
+      +active_after_options = Nat.add(Nat.add(next, next_width), Frame.width(options() ++ volume_icon()))
+      +idle_after_options = Nat.add(cover, Nat.add(1n, Frame.width(volume_icon())))
+      +after_options = Bool.pick(Nat, Maybe.is_some(&2, Music.Track, track), active_after_options, idle_after_options)
       +volume = Nat.max(Nat.sub(width, volume_target), after_options)
       +volume_width = Nat.sub(width, volume)
 
@@ -169,18 +171,24 @@ def controls(geo: Geometry, bar: Bar, +hover: Maybe<&2, Mouse.Region>, now: Nat)
   match geo bar:
     case Geometry{_, cover, _, Mouse.Span{prev, _, pw}, Mouse.Span{_, _, tw}, Mouse.Span{next, _, +nw}, Mouse.Span{vol, _, vw}, _, _}
          Bar{track, generation, liked, _, _, _, level, face}:
-      +gap = Nat.sub(vol, Nat.add(Nat.add(next, nw), Frame.width(options() ++ volume_icon())))
-      +space = String.repeat(" ", transport_gap())
-      " " ++ favorite(Mouse.is_target(hover, Mouse.Like{generation}), liked) ++ "◎ " ++ metadata(Nat.sub(prev, 6n+cover), track) ++ " " ++
-        button(hover, Mouse.Previous{}, pw, previous_icon()) ++ space ++ playback_button(tw, face, Mouse.is_target(hover, Mouse.Toggle{}), now) ++ space ++
-        button(hover, Mouse.Next{}, nw, next_icon()) ++ String.repeat(" ", gap) ++ tint(Terminal.csi("90m"), options()) ++ volume_icon() ++
-        slider(vw, level, Some{Controls.volume_max()}) ++ " "
+      match track:
+        case None{}:
+          +prefix = Nat.sub(Nat.sub(vol, cover), 3n)
+          Frame.fit(prefix, " No track playing") ++ volume_icon() ++ slider(vw, level, Some{Controls.volume_max()}) ++ " "
+        case Some{_}:
+          +gap = Nat.sub(vol, Nat.add(Nat.add(next, nw), Frame.width(options() ++ volume_icon())))
+          +space = String.repeat(" ", transport_gap())
+          " " ++ favorite(Mouse.is_target(hover, Mouse.Like{generation}), liked) ++ "◎ " ++ metadata(Nat.sub(prev, 6n+cover), track) ++ " " ++
+            button(hover, Mouse.Previous{}, pw, previous_icon()) ++ space ++ playback_button(tw, face, Mouse.is_target(hover, Mouse.Toggle{}), now) ++ space ++
+            button(hover, Mouse.Next{}, nw, next_icon()) ++ String.repeat(" ", gap) ++ tint(Terminal.csi("90m"), options()) ++ volume_icon() ++
+            slider(vw, level, Some{Controls.volume_max()}) ++ " "
 
 def timeline(geo: Geometry, bar: Bar, mouse: Mouse.State) -> String:
   match geo bar:
-    case Geometry{_, _, _, _, _, _, _, Mouse.Span{_, _, width}, +clock} Bar{_, gen, _, active, +elapsed, +total, _, _}:
+    case Geometry{_, _, _, _, _, _, _, Mouse.Span{_, _, width}, +clock} Bar{track, gen, _, active, +elapsed, +total, _, _}:
       +position = Bool.pick(U32, active, preview(Mouse.preview(mouse), gen, elapsed, total), elapsed)
-      " " ++ Frame.fit_end(clock, Controls.clock(Some{position})) ++ " " ++
+      +shown_position = Bool.pick(String, Maybe.is_some(&2, Music.Track, track), Controls.clock(Some{position}), Controls.clock(None{}))
+      " " ++ Frame.fit_end(clock, shown_position) ++ " " ++
         slider(width, position, total) ++ " " ++ Frame.fit(clock, Controls.clock(total)) ++ " "
 
 def cover_prefix(+width: Nat, visible: Bool, center: Bool, background: String) -> String:

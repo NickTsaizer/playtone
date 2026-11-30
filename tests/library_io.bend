@@ -28,7 +28,7 @@ def expect_failed(result: Store.Commit) -> IO(Unit):
 
 def verify_reload(result: Result<&2, &2, String, Library.Library>) -> IO(Unit):
   match result:
-    case Done{Library.Library{2, Nil{}, Library.Playlist{1, "Mixtape", Nil{}} <> Nil{}}}:
+    case Done{Library.Library{2, Nil{}, Nil{}, Library.Playlist{1, "Mixtape", Nil{}} <> Nil{}}}:
       IO.pure(Unit, Unit{})
     case _:
       IO.die(Unit, 1, "Restart did not load the previous committed library.")
@@ -86,7 +86,7 @@ def suite(+scratch: String) -> IO(Unit):
     +invalid : Music.Track = Music.Track{Music.TrackId{"bad-id"}, "Broken", "", None{}, None{}, None{}}
     rejected_import : Store.Commit <- Store.update(normal, Library.ImportPlaylists{[Library.ImportedPlaylist{"Must not persist", []}, Library.ImportedFavorites{[invalid]}]})
     expect_failed(rejected_import)
-    verify_file(Store.file_name(normal), Store.encode(Library.Library{2, [], [Library.Playlist{1, "Mixtape", []}]}))
+    verify_file(Store.file_name(normal), Store.encode(Library.Library{2, [], [], [Library.Playlist{1, "Mixtape", []}]}))
     after_import : Result<&2, &2, String, Library.Library> <- Store.load(normal)
     verify_reload(after_import)
 

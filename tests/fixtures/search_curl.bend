@@ -68,6 +68,9 @@ def entity_row(id: String, title: String, kind: String) -> String:
 def tab_rows(items: String) -> String:
   "{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"contents\":[" ++ items ++ "]}}]}}}}"
 
+def artist_tab_rows(items: String) -> String:
+  "{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"title\":{\"runs\":[{\"text\":\"Top songs\"}]},\"contents\":[" ++ items ++ "]}}]}}}}"
+
 def tui_rows(items: String) -> IO(Unit):
   IO.print("{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[" ++ tab_rows(items) ++ "]}}}")
 
@@ -130,7 +133,7 @@ def large_playlist(middle: Nat) -> IO(Unit):
 def browse_results(artist: Bool, playlist: Bool, oversized: Bool, paged: Bool) -> IO(Unit):
   match artist playlist oversized paged:
     case True{} False{} False{} False{}:
-      IO.print("{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[" ++ tab_rows(tui_song("ZYXWVUTSRQP", "лето 界")) ++ "]}}}")
+      IO.print("{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[" ++ artist_tab_rows(tui_song("ZYXWVUTSRQP", "лето 界")) ++ "]}}}")
     case False{} True{} False{} False{}:
       large_playlist(98n)
     case False{} False{} True{} False{}:

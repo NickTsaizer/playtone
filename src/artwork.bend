@@ -80,6 +80,13 @@ type Placed is Data:
 type Box is Data:
   Box{slot: Slot, source: Maybe<&2, Source>, lookup: String}
 
+def entity_box(slot: Slot, id: String, cover: Maybe<&2, String>) -> Box:
+  match cover:
+    case Some{url}:
+      Box{slot, Some{Source{id, url}}, ""}
+    case None{}:
+      Box{slot, None{}, ""}
+
 def song_box(slot: Slot, track: Maybe<&2, Music.Track>, lookup: Bool) -> Box:
   match track:
     case Some{Music.Track{Music.TrackId{id}, title, artist, None{}, _, _}}:

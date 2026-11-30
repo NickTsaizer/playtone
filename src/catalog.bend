@@ -13,8 +13,8 @@ type PlaylistId is Data:
 
 type Entry is Data:
   Song{track: Music.Track}
-  Artist{id: ArtistId, title: String, description: String}
-  Playlist{id: PlaylistId, title: String, description: String}
+  Artist{id: ArtistId, title: String, description: String, cover: Maybe<&2, String>}
+  Playlist{id: PlaylistId, title: String, description: String, cover: Maybe<&2, String>}
 
 type Continuation is Data:
   Continuation{token: String}
@@ -24,7 +24,7 @@ type Request is Data:
   SearchArtists{query: String}
   SearchPlaylists{query: String}
   BrowseArtist{id: ArtistId}
-  BrowsePlaylist{id: PlaylistId}
+  BrowsePlaylist{id: PlaylistId, params: String}
   ContinuePlaylist{next: Continuation}
 
 type Action is Data:
@@ -46,16 +46,24 @@ type Lookup is Data:
   IdleSearch{generation: Nat}
   PendingSearch{generation: Nat}
 
+def activate_playlist(+id: String, +params: String, +title: String) -> Action:
+  Bool.pick(Action, String.starts_with(id, "H:"), NoAction{},
+    Bool.pick(Action, String.starts_with(id, "P:"),
+      OpenPage{title, BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, ""}},
+      Bool.pick(Action, String.starts_with(id, "A:") || String.starts_with(id, "B:"),
+        OpenPage{title, BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, params}},
+        OpenPage{title, BrowsePlaylist{PlaylistId{id}, ""}})))
+
 def activate(entry: Maybe<&2, Entry>) -> Action:
   match entry:
     case None{}:
       NoAction{}
     case Some{Song{track}}:
       PlaySong{track}
-    case Some{Artist{id, title, _}}:
-      OpenPage{title, BrowseArtist{id}}
-    case Some{Playlist{id, title, _}}:
-      OpenPage{title, BrowsePlaylist{id}}
+    case Some{Artist{id, title, description, _}}:
+      Bool.pick(Action, String.starts_with(description, "@profile@\n"), NoAction{}, OpenPage{"", BrowseArtist{id}})
+    case Some{Playlist{PlaylistId{id}, title, description, _}}:
+      activate_playlist(id, description, title)
 
 def claim(lookup: Lookup) -> Maybe<&2, Nat>:
   match lookup:
@@ -136,7 +144,7 @@ def credit_runs(runs: List<&2, Json.Value>, +credit: String, active: Bool) -> St
       String.trim(credit)
 
 def artwork_url(+url: String) -> Bool:
-  Music.visible(url, 33) && (String.starts_with(url, "https://yt3.googleusercontent.com/") || String.starts_with(url, "https://lh3.googleusercontent.com/") || String.starts_with(url, "https://i.ytimg.com/"))
+  Music.visible(url, 33) && (String.starts_with(url, "https://yt3.googleusercontent.com/") || String.starts_with(url, "https://yt3.ggpht.com/") || String.starts_with(url, "https://lh3.googleusercontent.com/") || String.starts_with(url, "https://i.ytimg.com/"))
 
 def small_cover_dimension(parsed: Maybe<&2, U32>) -> Bool:
   match parsed:
@@ -172,7 +180,7 @@ def higher_resolution(known_host: Bool, +url: String) -> String:
 def approved_artwork(valid: Bool, +url: String, previous: Maybe<&2, String>) -> Maybe<&2, String>:
   match valid:
     case True{}:
-      Some{higher_resolution(String.starts_with(url, "https://yt3.googleusercontent.com/"), url)}
+      Some{higher_resolution(String.starts_with(url, "https://yt3.googleusercontent.com/") || String.starts_with(url, "https://yt3.ggpht.com/"), url)}
     case False{}:
       previous
 
@@ -247,24 +255,24 @@ def track_columns(list: List<&2, Json.Value>, id: Maybe<&2, Music.TrackId>, cove
 def track(+item: Json.Value) -> Maybe<&2, Entry>:
   track_columns(Json.items(Json.field(item, "flexColumns")), Music.track_id(Json.text(Json.path(["playlistItemData", "videoId"], item))), artwork(Json.items(Json.path(["thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails"], item)), None{}), fixed_duration(Json.items(Json.field(item, "fixedColumns"))))
 
-def entity_entry(request: Request, kind: String, empty: Bool, id: String, title: String, description: String) -> Maybe<&2, Entry>:
+def entity_entry(request: Request, kind: String, empty: Bool, id: String, title: String, description: String, cover: Maybe<&2, String>) -> Maybe<&2, Entry>:
   match request kind empty:
     case SearchArtists{_} "MUSIC_PAGE_TYPE_ARTIST" False{}:
       do Maybe<&2, Entry>:
         key : ArtistId <- artist_id(id)
-        return Artist{key, title, description}
+        return Artist{key, title, description, cover}
     case SearchPlaylists{_} "MUSIC_PAGE_TYPE_PLAYLIST" False{}:
       do Maybe<&2, Entry>:
         key : PlaylistId <- playlist_id(id)
-        return Playlist{key, title, description}
+        return Playlist{key, title, description, cover}
     case _ _ _:
       None{}
 
-def entity_columns(columns: List<&2, Json.Value>, request: Request, +endpoint: Json.Value) -> Maybe<&2, Entry>:
+def entity_columns(columns: List<&2, Json.Value>, request: Request, +endpoint: Json.Value, cover: Maybe<&2, String>) -> Maybe<&2, Entry>:
   match columns:
     case name <> subtitle <> _:
       +title = String.trim(title_runs(column(name)))
-      entity_entry(request, page_type(endpoint), String.is_empty(title), browse_id(endpoint), title, title_runs(column(subtitle)))
+      entity_entry(request, page_type(endpoint), String.is_empty(title), browse_id(endpoint), title, title_runs(column(subtitle)), cover)
     case _:
       None{}
 
@@ -274,12 +282,12 @@ def entry(request: Request, +item: Json.Value) -> Maybe<&2, Entry>:
       track(item)
     case BrowseArtist{_}:
       track(item)
-    case BrowsePlaylist{_}:
+    case BrowsePlaylist{_, _}:
       track(item)
     case ContinuePlaylist{_}:
       track(item)
     case +other:
-      entity_columns(Json.items(Json.field(item, "flexColumns")), other, browse_endpoint(item))
+      entity_columns(Json.items(Json.field(item, "flexColumns")), other, browse_endpoint(item), artwork(Json.items(Json.path(["thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails"], item)), None{}))
 
 def prepend(row: Maybe<&2, Entry>, tail: List<&2, Entry>) -> List<&2, Entry>:
   match row:
@@ -308,6 +316,326 @@ def from_tabs(tabs: List<&2, Json.Value>, +request: Request) -> List<&2, Entry>:
       []
     case tab <> tail:
       List.append(&2, Entry, from_sections(sections(tab), request), from_tabs(tail, request))
+
+def two_row(item: Json.Value) -> Json.Value:
+  Json.field(item, "musicTwoRowItemRenderer")
+
+def card_title(item: Json.Value) -> String:
+  title_runs(Json.items(Json.path(["title", "runs"], two_row(item))))
+
+def card_subtitle(item: Json.Value) -> String:
+  title_runs(Json.items(Json.path(["subtitle", "runs"], two_row(item))))
+
+def card_cover(item: Json.Value) -> Maybe<&2, String>:
+  artwork(Json.items(Json.path(["thumbnailRenderer", "musicThumbnailRenderer", "thumbnail", "thumbnails"], two_row(item))), None{})
+
+def card_endpoint(item: Json.Value) -> Json.Value:
+  Json.path(["navigationEndpoint", "browseEndpoint"], two_row(item))
+
+def card_watch_id(item: Json.Value) -> String:
+  Json.text(Json.path(["navigationEndpoint", "watchEndpoint", "videoId"], two_row(item)))
+
+def card_album_with_prefix(+prefix: String, +item: Json.Value) -> Maybe<&2, Entry>:
+  +endpoint = card_endpoint(item)
+  +id = browse_id(endpoint)
+  +title = card_title(item)
+  Bool.pick(Maybe<&2, Entry>, String.starts_with(id, "MPREb_") && Bool.not(String.is_empty(title)),
+    Some{Playlist{PlaylistId{prefix ++ id}, title ++ " • " ++ card_subtitle(item), Json.text(Json.field(endpoint, "params")), card_cover(item)}}, None{})
+
+def card_album(+item: Json.Value) -> Maybe<&2, Entry>:
+  card_album_with_prefix("A:", item)
+
+def card_single(+item: Json.Value) -> Maybe<&2, Entry>:
+  card_album_with_prefix("S:", item)
+
+def card_video(+item: Json.Value) -> Maybe<&2, Entry>:
+  do Maybe<&2, Entry>:
+    id : Music.TrackId <- Music.track_id(card_watch_id(item))
+    title : String = card_title(item)
+    track : Music.Track = Music.Track{id, title, card_subtitle(item), card_cover(item), None{}, None{}}
+    return Song{track}
+
+def card_artist(+item: Json.Value) -> Maybe<&2, Entry>:
+  do Maybe<&2, Entry>:
+    endpoint : Json.Value = card_endpoint(item)
+    id : ArtistId <- artist_id(browse_id(endpoint))
+    title : String = card_title(item)
+    return Artist{id, title, card_subtitle(item), card_cover(item)}
+
+def card_playlist(+item: Json.Value) -> Maybe<&2, Entry>:
+  do Maybe<&2, Entry>:
+    endpoint : Json.Value = card_endpoint(item)
+    id : PlaylistId <- playlist_id(browse_id(endpoint))
+    title : String = card_title(item)
+    return Playlist{id, title, card_subtitle(item), card_cover(item)}
+
+def card_entry(section: String, item: Json.Value) -> Maybe<&2, Entry>:
+  match section:
+    case "Albums":
+      card_album(item)
+    case "Singles & EPs":
+      card_album(item)
+    case "Videos":
+      card_video(item)
+    case "Live performances":
+      card_video(item)
+    case "Fans might also like":
+      card_artist(item)
+    case "Featured on":
+      card_playlist(item)
+    case value:
+      Bool.pick(Maybe<&2, Entry>, String.starts_with(value, "Playlists by "), card_playlist(item), None{})
+
+def card_rows(entry: Maybe<&2, Entry>) -> List<&2, Entry>:
+  prepend(entry, [])
+
+def card_at_value(section: String, found: Maybe<&2, Json.Value>) -> List<&2, Entry>:
+  match found:
+    case Some{item}:
+      card_rows(card_entry(section, item))
+    case None{}:
+      []
+
+def card_at(section: String, +items: List<&2, Json.Value>, index: Nat) -> List<&2, Entry>:
+  card_at_value(section, List.get(&2, Json.Value, items, index))
+
+def album_card_value(found: Maybe<&2, Json.Value>) -> List<&2, Entry>:
+  match found:
+    case Some{item}:
+      card_rows(card_album(item))
+    case None{}:
+      []
+
+def album_card_at(+items: List<&2, Json.Value>, index: Nat) -> List<&2, Entry>:
+  album_card_value(List.get(&2, Json.Value, items, index))
+
+def album_card_entries(+items: List<&2, Json.Value>) -> List<&2, Entry>:
+  List.concat(&2, Entry, [
+    album_card_at(items, 0n), album_card_at(items, 1n),
+    album_card_at(items, 2n), album_card_at(items, 3n),
+    album_card_at(items, 4n), album_card_at(items, 5n),
+    album_card_at(items, 6n), album_card_at(items, 7n),
+    album_card_at(items, 8n), album_card_at(items, 9n)
+  ])
+
+def single_card_value(found: Maybe<&2, Json.Value>) -> List<&2, Entry>:
+  match found:
+    case Some{item}:
+      card_rows(card_single(item))
+    case None{}:
+      []
+
+def single_card_at(+items: List<&2, Json.Value>, index: Nat) -> List<&2, Entry>:
+  single_card_value(List.get(&2, Json.Value, items, index))
+
+def single_card_entries(+items: List<&2, Json.Value>) -> List<&2, Entry>:
+  List.concat(&2, Entry, [
+    single_card_at(items, 0n), single_card_at(items, 1n),
+    single_card_at(items, 2n), single_card_at(items, 3n),
+    single_card_at(items, 4n), single_card_at(items, 5n),
+    single_card_at(items, 6n), single_card_at(items, 7n),
+    single_card_at(items, 8n), single_card_at(items, 9n)
+  ])
+
+def card_entries(+section: String, +items: List<&2, Json.Value>) -> List<&2, Entry>:
+  List.concat(&2, Entry, [
+    card_at(section, items, 0n), card_at(section, items, 1n),
+    card_at(section, items, 2n), card_at(section, items, 3n),
+    card_at(section, items, 4n), card_at(section, items, 5n),
+    card_at(section, items, 6n), card_at(section, items, 7n),
+    card_at(section, items, 8n), card_at(section, items, 9n)
+  ])
+
+def video_card_value(found: Maybe<&2, Json.Value>) -> List<&2, Entry>:
+  match found:
+    case Some{item}:
+      card_rows(card_video(item))
+    case None{}:
+      []
+
+def video_card_at(+items: List<&2, Json.Value>, index: Nat) -> List<&2, Entry>:
+  video_card_value(List.get(&2, Json.Value, items, index))
+
+def video_card_entries(+items: List<&2, Json.Value>) -> List<&2, Entry>:
+  List.concat(&2, Entry, [
+    video_card_at(items, 0n), video_card_at(items, 1n),
+    video_card_at(items, 2n), video_card_at(items, 3n),
+    video_card_at(items, 4n)
+  ])
+
+def artist_card_value(found: Maybe<&2, Json.Value>) -> List<&2, Entry>:
+  match found:
+    case Some{item}:
+      card_rows(card_artist(item))
+    case None{}:
+      []
+
+def artist_card_at(+items: List<&2, Json.Value>, index: Nat) -> List<&2, Entry>:
+  artist_card_value(List.get(&2, Json.Value, items, index))
+
+def artist_card_entries(+items: List<&2, Json.Value>) -> List<&2, Entry>:
+  List.concat(&2, Entry, [
+    artist_card_at(items, 0n), artist_card_at(items, 1n),
+    artist_card_at(items, 2n), artist_card_at(items, 3n),
+    artist_card_at(items, 4n)
+  ])
+
+def playlist_card_value(found: Maybe<&2, Json.Value>) -> List<&2, Entry>:
+  match found:
+    case Some{item}:
+      card_rows(card_playlist(item))
+    case None{}:
+      []
+
+def playlist_card_at(+items: List<&2, Json.Value>, index: Nat) -> List<&2, Entry>:
+  playlist_card_value(List.get(&2, Json.Value, items, index))
+
+def playlist_card_entries(+items: List<&2, Json.Value>) -> List<&2, Entry>:
+  List.concat(&2, Entry, [
+    playlist_card_at(items, 0n), playlist_card_at(items, 1n),
+    playlist_card_at(items, 2n), playlist_card_at(items, 3n),
+    playlist_card_at(items, 4n)
+  ])
+
+def artist_section_cards(title: String, +items: List<&2, Json.Value>) -> List<&2, Entry>:
+  match title:
+    case "Albums":
+      album_card_entries(items)
+    case "Singles & EPs":
+      single_card_entries(items)
+    case "Videos":
+      video_card_entries(items)
+    case "Live performances":
+      video_card_entries(items)
+    case "Fans might also like":
+      artist_card_entries(items)
+    case "Featured on":
+      playlist_card_entries(items)
+    case _:
+      playlist_card_entries(items)
+
+def valid_catalog_id(+id: String) -> Bool:
+  (String.starts_with(id, "MPREb_") || String.starts_with(id, "MPAD")) &&
+    Nat.is_le(4n, String.length(id)) && Nat.is_le(String.length(id), 120n) && Music.valid_chars(id)
+
+def valid_catalog_params(+params: String) -> Bool:
+  String.is_empty(params) || (Nat.is_le(String.length(params), 2048n) && Music.visible(params, 33))
+
+def browse_more_id(playlist: Maybe<&2, PlaylistId>, +id: String, +params: String, +title: String) -> Maybe<&2, Entry>:
+  match playlist:
+    case Some{PlaylistId{value}}:
+      Some{Playlist{PlaylistId{"P:" ++ value}, title, "", None{}}}
+    case None{}:
+      Bool.pick(Maybe<&2, Entry>, valid_catalog_id(id) && valid_catalog_params(params),
+        Some{Playlist{PlaylistId{"B:" ++ id}, title, params, None{}}}, None{})
+
+def browse_more(+endpoint: Json.Value, title: String) -> Maybe<&2, Entry>:
+  +id = browse_id(endpoint)
+  +params = Json.text(Json.field(endpoint, "params"))
+  browse_more_id(playlist_id(id), id, params, title)
+
+def top_songs_more(+section: Json.Value, +artist: String) -> Maybe<&2, Entry>:
+  +endpoint = Json.path(["musicShelfRenderer", "bottomEndpoint", "browseEndpoint"], section)
+  browse_more(endpoint, "Everything from " ++ artist)
+
+def carousel_more(+carousel: Json.Value, section: String) -> Maybe<&2, Entry>:
+  +endpoint = Json.path(["header", "musicCarouselShelfBasicHeaderRenderer", "moreContentButton", "buttonRenderer", "navigationEndpoint", "browseEndpoint"], carousel)
+  browse_more(endpoint, "More " ++ section)
+
+def artist_carousel(+section: Json.Value) -> List<&2, Entry>:
+  +carousel = Json.field(section, "musicCarouselShelfRenderer")
+  +title = title_runs(Json.items(Json.path(["header", "musicCarouselShelfBasicHeaderRenderer", "title", "runs"], carousel)))
+  +cards = artist_section_cards(title, Json.items(Json.field(carousel, "contents")))
+  +hidden = String.eq(title, "Videos")
+  +more = Bool.pick(List<&2, Entry>, String.eq(title, "Singles & EPs"), [], prepend(carousel_more(carousel, title), []))
+  Bool.pick(List<&2, Entry>, Bool.not(String.is_empty(title)) && Bool.not(hidden),
+    List.append(&2, Entry, Playlist{PlaylistId{"H:"}, title, "", None{}} <> cards, more), [])
+
+def artist_section_named(title: String, +section: Json.Value, request: Request, +artist: String) -> List<&2, Entry>:
+  match title:
+    case "Top songs":
+      List.append(&2, Entry, Playlist{PlaylistId{"H:"}, title, "", None{}} <> from_shelf(shelf(section), request), prepend(top_songs_more(section, artist), []))
+    case _:
+      artist_carousel(section)
+
+def artist_section(+section: Json.Value, +request: Request, +artist: String) -> List<&2, Entry>:
+  artist_section_named(title_runs(Json.items(Json.path(["musicShelfRenderer", "title", "runs"], section))), section, request, artist)
+
+def artist_sections(sections: List<&2, Json.Value>, +request: Request, +artist: String) -> List<&2, Entry>:
+  match sections:
+    case Nil{}:
+      []
+    case section <> rest:
+      List.append(&2, Entry, artist_section(section, request, artist), artist_sections(rest, request, artist))
+
+def artist_name(header: Json.Value) -> String:
+  title_runs(Json.items(Json.path(["musicImmersiveHeaderRenderer", "title", "runs"], header)))
+
+def artist_profile(+header: Json.Value, +request: Request) -> Maybe<&2, Entry>:
+  match request:
+    case BrowseArtist{ArtistId{id}}:
+      +renderer = Json.field(header, "musicImmersiveHeaderRenderer")
+      +title = artist_name(header)
+      +audience = title_runs(Json.items(Json.path(["monthlyListenerCount", "runs"], renderer)))
+      +subscribers = title_runs(Json.items(Json.path(["subscriptionButton", "subscribeButtonRenderer", "subscriberCountText", "runs"], renderer)))
+      +description = title_runs(Json.items(Json.path(["description", "runs"], renderer)))
+      +cover = artwork(Json.items(Json.path(["thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails"], renderer)), None{})
+      Bool.pick(Maybe<&2, Entry>, Bool.not(String.is_empty(title)),
+        Some{Artist{ArtistId{id}, title, "@profile@\n" ++ audience ++ " • " ++ subscribers ++ "\n" ++ description, cover}}, None{})
+    case _:
+      None{}
+
+def artist_catalog_tabs(tabs: List<&2, Json.Value>, +body: Json.Value, +request: Request) -> Search:
+  match tabs:
+    case first <> _:
+      +header = Json.field(body, "header")
+      +profile = artist_profile(header, request)
+      +name = artist_name(header)
+      +entries = artist_sections(sections(first), request, name)
+      Rows{prepend(profile, entries)}
+    case Nil{}:
+      Rows{[]}
+
+def artist_catalog_value(value: Json.Value, +body: Json.Value, +request: Request) -> Search:
+  match value:
+    case Json.Array{tabs}:
+      artist_catalog_tabs(tabs, body, request)
+    case _:
+      SearchFailed{"YouTube Music response did not contain an artist page."}
+
+def artist_catalog(+body: Json.Value, +request: Request) -> Search:
+  artist_catalog_value(Json.path(["contents", "singleColumnBrowseResultsRenderer", "tabs"], body), body, request)
+
+def grid_items(value: Json.Value) -> Maybe<&2, List<&2, Json.Value>>:
+  match value:
+    case Json.Array{items}:
+      Some{items}
+    case _:
+      None{}
+
+def first_grid(sections: List<&2, Json.Value>) -> Maybe<&2, List<&2, Json.Value>>:
+  match sections:
+    case first <> _:
+      grid_items(Json.path(["gridRenderer", "items"], first))
+    case Nil{}:
+      None{}
+
+def catalog_grid_tabs(tabs: List<&2, Json.Value>) -> Maybe<&2, List<&2, Json.Value>>:
+  match tabs:
+    case first <> _:
+      first_grid(Json.items(Json.path(["tabRenderer", "content", "sectionListRenderer", "contents"], first)))
+    case Nil{}:
+      None{}
+
+def catalog_grid(body: Json.Value) -> Maybe<&2, List<&2, Json.Value>>:
+  catalog_grid_tabs(Json.items(Json.path(["contents", "singleColumnBrowseResultsRenderer", "tabs"], body)) )
+
+def grid_albums(items: List<&2, Json.Value>) -> List<&2, Entry>:
+  match items:
+    case Nil{}:
+      []
+    case item <> rest:
+      prepend(card_album(item), grid_albums(rest))
 
 def cap(request: Request) -> Nat:
   match request:
@@ -394,12 +722,27 @@ def playlist_catalog(rows: Maybe<&2, List<&2, Json.Value>>, request: Request) ->
     case None{}:
       SearchFailed{"YouTube Music response did not contain a supported playlist page."}
 
+def browse_catalog_grid(grid: Maybe<&2, List<&2, Json.Value>>, +body: Json.Value, +request: Request) -> Search:
+  match grid:
+    case Some{items}:
+      Rows{grid_albums(items)}
+    case None{}:
+      playlist_catalog(playlist_sections(Json.items(Json.path(["contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"], body)), ["musicShelfRenderer", "contents"]), request)
+
+def browse_catalog(+body: Json.Value, +request: Request) -> Search:
+  browse_catalog_grid(catalog_grid(body), body, request)
+
+def playlist_page_body(+id: String, +body: Json.Value, +request: Request) -> Search:
+  Bool.pick(Search, String.starts_with(id, "MPREb_") || String.starts_with(id, "MPAD"),
+    browse_catalog(body, request),
+    playlist_catalog(playlist_sections(Json.items(Json.path(["contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"], body)), ["musicPlaylistShelfRenderer", "contents"]), request))
+
 def parsed(+request: Request, body: Json.Value) -> Search:
   match request:
     case BrowseArtist{_}:
-      catalog(Json.path(["contents", "singleColumnBrowseResultsRenderer", "tabs"], body), request)
-    case BrowsePlaylist{_}:
-      playlist_catalog(playlist_sections(Json.items(Json.path(["contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"], body)), ["musicPlaylistShelfRenderer", "contents"]), request)
+      artist_catalog(body, request)
+    case BrowsePlaylist{PlaylistId{id}, _}:
+      playlist_page_body(id, body, request)
     case ContinuePlaylist{_}:
       playlist_catalog(playlist_sections(Json.items(Json.field(body, "onResponseReceivedActions")), ["appendContinuationItemsAction", "continuationItems"]), request)
     case _:
@@ -434,7 +777,7 @@ def endpoint(request: Request) -> String:
   match request:
     case BrowseArtist{_}:
       "browse"
-    case BrowsePlaylist{_}:
+    case BrowsePlaylist{_, _}:
       "browse"
     case ContinuePlaylist{_}:
       "browse"
@@ -464,8 +807,9 @@ def request_field(request: Request) -> String:
       filtered(query, "Io")
     case BrowseArtist{ArtistId{id}}:
       ",\"browseId\":" ++ Json.quote(id)
-    case BrowsePlaylist{PlaylistId{id}}:
-      ",\"browseId\":" ++ Json.quote(id)
+    case BrowsePlaylist{PlaylistId{id}, +params}:
+      ",\"browseId\":" ++ Json.quote(id) ++
+        Bool.pick(String, String.is_empty(params), "", ",\"params\":" ++ Json.quote(params))
     case ContinuePlaylist{Continuation{token}}:
       ",\"continuation\":" ++ Json.quote(token)
 
@@ -474,7 +818,7 @@ def request_body(request: Request, version: String) -> String:
 
 def capture_limit(request: Request) -> U32:
   match request:
-    case BrowsePlaylist{_}:
+    case BrowsePlaylist{_, _}:
       8388608
     case ContinuePlaylist{_}:
       8388608
@@ -619,6 +963,11 @@ def fetch(+request: Request, +family: AddressFamily, +version: String) -> IO(Sea
     +result : CurlReply <- curl(family, request, version)
     attempts(Retry.count(), request_retry(result), result, Retry.delay_step(), request, family, version, None{})
 
+def fetch_single_release(+request: Request, +family: AddressFamily, +version: String) -> IO(Search):
+  do IO<Search>:
+    +result : CurlReply <- curl(family, request, version)
+    attempts(2n, request_retry(result), result, Retry.delay_step(), request, family, version, None{})
+
 def query_limit() -> Nat:
   200n
 
@@ -645,10 +994,135 @@ def client_version() -> IO(Result<&1, &1, U32 & String, U32 & (String & String)>
 def bad_version() -> Search:
   SearchFailed{"Could not read the date for the YouTube Music client version."}
 
+def single_request(found: Maybe<&2, Request>, +family: AddressFamily, +version: String) -> IO(Maybe<&2, Chan(Search)>):
+  match found:
+    case Some{request}:
+      do IO<Maybe<&2, Chan(Search)>>:
+        job : Chan(Search) <- IO.fork(Search, fetch_single_release(request, family, version))
+        return Some{job}
+    case None{}:
+      IO.pure(Maybe<&2, Chan(Search)>, None{})
+
+def release_request_if(valid: Bool, +id: String, +params: String) -> Maybe<&2, Request>:
+  Bool.pick(Maybe<&2, Request>, valid, Some{BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, params}}, None{})
+
+def single_requests(items: List<&2, Entry>) -> List<&2, Maybe<&2, Request>>:
+  match items:
+    case Nil{}:
+      []
+    case Playlist{PlaylistId{+id}, _, +params, _} <> rest:
+      release_request_if(String.starts_with(id, "S:") && valid_catalog_id(String.drop(id, 2n)) && valid_catalog_params(params), id, params) <> single_requests(rest)
+    case _ <> rest:
+      None{} <> single_requests(rest)
+
+def single_jobs(requests: List<&2, Maybe<&2, Request>>, +family: AddressFamily, +version: String) -> IO(List<&2, Maybe<&2, Chan(Search)>>):
+  match requests:
+    case Nil{}:
+      IO.pure(List<&2, Maybe<&2, Chan(Search)>>, [])
+    case request <> rest:
+      do IO<List<&2, Maybe<&2, Chan(Search)>>>:
+        job : Maybe<&2, Chan(Search)> <- single_request(request, family, version)
+        tail : List<&2, Maybe<&2, Chan(Search)>> <- single_jobs(rest, family, version)
+        return job <> tail
+
+def only_songs(items: List<&2, Entry>) -> List<&2, Entry>:
+  match items:
+    case Song{track} <> rest:
+      Song{track} <> only_songs(rest)
+    case _ <> rest:
+      only_songs(rest)
+    case Nil{}:
+      []
+
+def artist_profile_name(items: List<&2, Entry>) -> String:
+  match items:
+    case Artist{_, title, description, _} <> rest:
+      Bool.pick(String, String.starts_with(description, "@profile@\n"), title, artist_profile_name(rest))
+    case _ <> rest:
+      artist_profile_name(rest)
+    case Nil{}:
+      ""
+
+def attributed_songs(items: List<&2, Entry>, +default_artist: String) -> List<&2, Entry>:
+  match items:
+    case Song{Music.Track{+id, title, +artist, cover, album, duration}} <> rest:
+      +credit = Bool.pick(String, String.is_empty(artist), default_artist, artist)
+      Song{Music.Track{id, title, credit, cover, album, duration}} <> attributed_songs(rest, default_artist)
+    case _ <> rest:
+      attributed_songs(rest, default_artist)
+    case Nil{}:
+      []
+
+def single_result(result: Search, +artist: String) -> List<&2, Entry>:
+  match result:
+    case Rows{items}:
+      attributed_songs(only_songs(items), artist)
+    case RowsOverIpv4{items}:
+      attributed_songs(only_songs(items), artist)
+    case PlaylistRows{items, _, _}:
+      attributed_songs(only_songs(items), artist)
+    case _:
+      []
+
+def single_release(entry: Entry) -> Bool:
+  match entry:
+    case Playlist{PlaylistId{id}, _, _, _}:
+      String.starts_with(id, "S:")
+    case _:
+      False{}
+
+def preserve_non_single(single: Bool, +entry: Entry, +remaining: List<&2, Entry>) -> List<&2, Entry>:
+  match single:
+    case True{}:
+      remaining
+    case False{}:
+      entry <> remaining
+
+def resolve_single_jobs(items: List<&2, Entry>, jobs: List<&2, Maybe<&2, Chan(Search)>>, +artist: String) -> IO(List<&2, Entry>):
+  match items jobs:
+    case Nil{} Nil{}:
+      IO.pure(List<&2, Entry>, [])
+    case +entry <> rest Some{job} <> tail:
+      do IO<List<&2, Entry>>:
+        result : Search <- IO.join(Search, job)
+        remaining : List<&2, Entry> <- resolve_single_jobs(rest, tail, artist)
+        return List.append(&2, Entry, single_result(result, artist), remaining)
+    case +entry <> rest None{} <> tail:
+      do IO<List<&2, Entry>>:
+        remaining : List<&2, Entry> <- resolve_single_jobs(rest, tail, artist)
+        return preserve_non_single(single_release(entry), entry, remaining)
+    case _ _:
+      IO.pure(List<&2, Entry>, [])
+
+def expand_artist_singles(result: Search, family: AddressFamily, version: String) -> IO(Search):
+  match result:
+    case Rows{+items}:
+      do IO<Search>:
+        jobs : List<&2, Maybe<&2, Chan(Search)>> <- single_jobs(single_requests(items), family, version)
+        expanded : List<&2, Entry> <- resolve_single_jobs(items, jobs, artist_profile_name(items))
+        return Rows{expanded}
+    case RowsOverIpv4{+items}:
+      do IO<Search>:
+        jobs : List<&2, Maybe<&2, Chan(Search)>> <- single_jobs(single_requests(items), family, version)
+        expanded : List<&2, Entry> <- resolve_single_jobs(items, jobs, artist_profile_name(items))
+        return RowsOverIpv4{expanded}
+    case other:
+      IO.pure(Search, other)
+
+def load_versioned(request: Request, +family: AddressFamily, +version: String) -> IO(Search):
+  match request:
+    case BrowseArtist{_}:
+      do IO<Search>:
+        result : Search <- fetch(request, family, version)
+        expanded : Search <- expand_artist_singles(result, family, version)
+        return expanded
+    case _:
+      fetch(request, family, version)
+
 def with_version(clock: Result<&1, &1, U32 & String, U32 & (String & String)>, request: Request, family: AddressFamily) -> IO(Search):
   match clock:
     case Done{(0, (version, _))}:
-      fetch(request, family, String.trim(version))
+      load_versioned(request, family, String.trim(version))
     case _:
       IO.pure(Search, bad_version())
 

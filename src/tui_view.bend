@@ -116,6 +116,25 @@ def top_columns(+width: Nat) -> TopColumns:
   +field = Nat.min(Nat.sub(width, navigation), Nat.min(36n, Nat.max(15n, Nat.div(width, 3n))))
   place_search(Layout.width_mode(width), Nat.sub(width, field), field)
 
+def header_regions_at(columns: TopColumns, header: Header) -> List<&2, Mouse.Region>:
+  match columns header:
+    case TopColumns{+left, +field, _} Header{back, forward, _, _}:
+      +margin = App.left_margin()
+      +title = Nat.sub(left, Nat.add(history_width(), margin))
+      +back_column = Nat.add(margin, Nat.add(title, 1n))
+      +forward_column = Nat.add(back_column, 2n)
+      +search_column = Nat.add(left, 1n)
+      +back_regions = Bool.pick(List<&2, Mouse.Region>, back,
+        [Mouse.Region{Mouse.Back{}, Mouse.Span{back_column, 1n, 1n}, Mouse.Button{}}], [])
+      +forward_regions = Bool.pick(List<&2, Mouse.Region>, forward,
+        [Mouse.Region{Mouse.Forward{}, Mouse.Span{forward_column, 1n, 1n}, Mouse.Button{}}], [])
+      +search_regions = Bool.pick(List<&2, Mouse.Region>, Nat.is_lt(0n, field),
+        [Mouse.Region{Mouse.Search{}, Mouse.Span{search_column, 1n, field}, Mouse.Button{}}], [])
+      List.append(&2, Mouse.Region, back_regions, List.append(&2, Mouse.Region, forward_regions, search_regions))
+
+def header_regions(+width: Nat, header: Header) -> List<&2, Mouse.Region>:
+  header_regions_at(top_columns(width), header)
+
 def arrow(enabled: Bool, glyph: String) -> String:
   match enabled:
     case True{}:
@@ -163,9 +182,9 @@ def message_overflow(columns: TopColumns, +message: String) -> String:
 
 def current_message(menu: Menu.Snapshot, notice: String) -> String:
   match menu:
-    case Menu.Snapshot{_, _, _, _, ""}:
+    case Menu.Snapshot{_, _, _, _, _, _, _, "", _}:
       notice
-    case Menu.Snapshot{_, _, _, _, prompt}:
+    case Menu.Snapshot{_, _, _, _, _, _, _, prompt, _}:
       prompt
 
 def duration_text(duration: Maybe<&2, U32>) -> String:
@@ -186,7 +205,23 @@ def album_cells(width: Nat, album: Maybe<&2, String>, dim: Bool) -> String:
     case _ None{} _:
       Frame.fit(width, "")
 
-def track_cells(+width: Nat, playing: Bool, title: String, artist: String, album: Maybe<&2, String>, duration: Maybe<&2, U32>, dim_album: Bool) -> String:
+def favorite_mark(favorite: Bool, selected: Bool, playing: Bool) -> String:
+  match favorite:
+    case True{}:
+      Terminal.csi("93m") ++ "✶" ++ Terminal.csi(Bool.pick(String, selected, "30;1m", Bool.pick(String, playing, "32m", "37m")))
+    case False{}:
+      ""
+
+def title_cells(+width: Nat, favorite: Bool, +selected: Bool, +playing: Bool, +title: String) -> String:
+  match favorite:
+    case True{}:
+      +name_width = Nat.min(Frame.width(title), Nat.sub(width, 2n))
+      +padding = Nat.sub(width, Nat.add(name_width, 2n))
+      Frame.fit(name_width, title) ++ " " ++ favorite_mark(True{}, selected, playing) ++ String.repeat(" ", padding)
+    case False{}:
+      Frame.fit(width, title)
+
+def track_cells(+width: Nat, +playing: Bool, +favorite: Bool, +selected: Bool, title: String, artist: String, album: Maybe<&2, String>, duration: Maybe<&2, U32>, dim_album: Bool) -> String:
   +room = Nat.sub(width, 16n)
   +title_width = Nat.div(Nat.mul(room, 5n), 12n)
   +credit_width = Nat.sub(room, title_width)
@@ -196,7 +231,8 @@ def track_cells(+width: Nat, playing: Bool, title: String, artist: String, album
   +extra = Nat.sub(String.length(stamp), 9n)
   +album_width = Nat.sub(Nat.sub(credit_width, artist_width), extra)
   +clock = String.repeat(" ", Nat.sub(9n, String.length(stamp))) ++ stamp
-  " " ++ Bool.pick(String, playing, "▶", "◎") ++ " " ++ Frame.fit(title_width, title) ++ " " ++ Frame.fit(artist_width, artist) ++ " " ++
+  " " ++ Bool.pick(String, playing, "▶", "◎") ++ " " ++ title_cells(title_width, favorite, selected, playing, title) ++
+    " " ++ Frame.fit(artist_width, artist) ++ " " ++
     album_cells(album_width, album, dim_album) ++ " " ++ clock ++ " "
 
 def entry_is_playing(item: Catalog.Entry, playing: Maybe<&2, Music.TrackId>) -> Bool:
@@ -209,14 +245,49 @@ def entry_is_playing(item: Catalog.Entry, playing: Maybe<&2, Music.TrackId>) -> 
 def playlist_icon() -> String:
   "≅ "
 
-def entry_cells(width: Nat, item: Catalog.Entry, +playing: Bool, selected: Bool) -> String:
+def playlist_cells(+width: Nat, +id: String, +title: String, description: String, +selected: Bool) -> String:
+  +heading = String.starts_with(id, "H:")
+  +album = String.starts_with(id, "A:")
+  +more = String.starts_with(id, "P:") || String.starts_with(id, "B:")
+  Bool.pick(String, heading,
+    Bool.pick(String, selected, Frame.fit(width, "  " ++ title),
+      Terminal.csi("1;36m") ++ Frame.fit(width, "  " ++ title) ++ Terminal.csi("0m")),
+    Bool.pick(String, album, Frame.fit(width, " " ++ playlist_icon() ++ title),
+      Bool.pick(String, more, Bool.pick(String, selected, Frame.fit(width, "  → " ++ title),
+        Terminal.csi("36m") ++ Frame.fit(width, "  → " ++ title) ++ Terminal.csi("0m")),
+        Frame.fit(width, " " ++ playlist_icon() ++ title))))
+
+def special_playlist(+id: String) -> Bool:
+  String.starts_with(id, "H:") || String.starts_with(id, "P:") || String.starts_with(id, "B:")
+
+def internal_playlist_id(+id: String) -> Bool:
+  special_playlist(id) || String.starts_with(id, "A:")
+
+def playlist_metadata_id(+id: String) -> String:
+  Bool.pick(String, internal_playlist_id(id), "", " ID: " ++ id)
+
+def playlist_metadata_description(+id: String, description: String) -> String:
+  Bool.pick(String, internal_playlist_id(id), "", " " ++ description)
+
+def track_favorite(id: Music.TrackId, favorites: List<&2, Music.Track>) -> Bool:
+  Library.has_track(favorites, id)
+
+def artist_profile(description: String) -> Bool:
+  String.starts_with(description, "@profile@\n")
+
+def artist_profile_line(description: String, index: Nat) -> String:
+  Maybe.default(&2, String, List.get(&2, String, String.lines(String.drop(description, 10n)), index), "")
+
+def entry_cells(+width: Nat, item: Catalog.Entry, +playing: Bool, +selected: Bool, favorites: List<&2, Music.Track>) -> String:
   match item:
-    case Catalog.Song{Music.Track{_, title, artist, _, album, duration}}:
-      track_cells(width, playing, title, artist, album, duration, Bool.not(selected || playing))
-    case Catalog.Artist{_, title, _}:
-      Frame.fit(width, " ♟ " ++ title)
-    case Catalog.Playlist{_, title, _}:
-      Frame.fit(width, " " ++ playlist_icon() ++ title)
+    case Catalog.Song{Music.Track{+id, title, artist, _, album, duration}}:
+      track_cells(width, playing, track_favorite(id, favorites), selected, title, artist, album, duration, Bool.not(selected || playing))
+    case Catalog.Artist{_, +title, description, _}:
+      Bool.pick(String, artist_profile(description) && Bool.not(selected),
+        Terminal.csi("1;36m") ++ Frame.fit(width, " ♟  " ++ title) ++ Terminal.csi("0m"),
+        Frame.fit(width, " ♟ " ++ title))
+    case Catalog.Playlist{Catalog.PlaylistId{+id}, +title, description, _}:
+      playlist_cells(width, id, title, description, selected)
 
 def row_style(selected: Bool, playing: Bool) -> String:
   match selected playing:
@@ -227,28 +298,44 @@ def row_style(selected: Bool, playing: Bool) -> String:
     case False{} False{}:
       Terminal.bg_index(0) ++ Terminal.csi("37m")
 
-def center_cells(width: Nat, heading: String, row: Maybe<&2, Rows.Lane>, selected: Nat, playing: Maybe<&2, Music.TrackId>) -> String:
+def center_cells(width: Nat, heading: String, row: Maybe<&2, Rows.Lane>, selected: Nat, playing: Maybe<&2, Music.TrackId>, favorites: List<&2, Music.Track>) -> String:
   match row:
     case Some{Rows.Label{index, +entry}}:
       +active = entry_is_playing(entry, playing)
       +chosen = Nat.is_eq(index, selected)
-      row_style(chosen, active) ++ entry_cells(width, entry, active, chosen) ++ Terminal.csi("0m")
+      row_style(chosen, active) ++ entry_cells(width, entry, active, chosen, favorites) ++ Terminal.csi("0m")
     case Some{Rows.Padding{index}}:
       fit_color(width, row_style(Nat.is_eq(index, selected), False{}), "")
     case None{}:
       fit_color(width, row_style(False{}, False{}), heading)
 
-def menu_label(+index: Nat, +chosen: Bool, history: Bool, name: String) -> String:
-  +prefix = Bool.pick(String, chosen, " | ", "   ")
-  +icon = Bool.pick(String, history, "⟳ ", Bool.pick(String, Nat.is_eq(index, 0n), Panel.favorite_icon() ++ " ", playlist_icon()))
+def menu_label(+index: Nat, +artist_count: Nat, +marked: Bool, history: Bool, name: String) -> String:
+  +prefix = Bool.pick(String, marked, "|", " ")
+  +artist_row = Nat.is_lt(index, Nat.add(1n, artist_count))
+  +icon = Bool.pick(String, history, "⟳ ", Bool.pick(String, Nat.is_eq(index, 0n), Panel.favorite_icon() ++ " ", Bool.pick(String, artist_row, "♟ ", playlist_icon())))
   prefix ++ icon ++ name
+
+def drafted_name(same: Bool, draft: Maybe<&2, String>, name: String) -> String:
+  match same draft:
+    case True{} Some{value}:
+      value ++ "_"
+    case _ _:
+      name
 
 def menu_cells(found: Maybe<&2, Nat>, +width: Nat, history: Bool, menu: Menu.Snapshot) -> String:
   match found menu:
-    case Some{+index} Menu.Snapshot{names, active, selected, _, _}:
+    case Some{+index} Menu.Snapshot{names, _, artist_count, active, selected, displayed, _, _, Some{draft}}:
       +chosen = Nat.is_eq(index, selected)
+      +marked = Nat.is_eq(index, displayed)
       +name = Maybe.default(&2, String, List.get(&2, String, names, index), "")
-      fit_color(width, Bool.pick(String, active && chosen, row_style(True{}, False{}), ""), menu_label(index, chosen, history, name))
+      +style = Bool.pick(String, active && chosen, Terminal.csi("96;1m"), Bool.pick(String, Nat.is_eq(index, 0n), Terminal.csi("93m"), ""))
+      fit_color(width, style, menu_label(index, artist_count, marked, history, drafted_name(chosen, Some{draft}, name)))
+    case Some{+index} Menu.Snapshot{names, _, artist_count, active, selected, displayed, _, _, None{}}:
+      +chosen = Nat.is_eq(index, selected)
+      +marked = Nat.is_eq(index, displayed)
+      +name = Maybe.default(&2, String, List.get(&2, String, names, index), "")
+      +style = Bool.pick(String, active && chosen, Terminal.csi("96;1m"), Bool.pick(String, Nat.is_eq(index, 0n), Terminal.csi("93m"), ""))
+      fit_color(width, style, menu_label(index, artist_count, marked, history, name))
     case _ _:
       fit_color(width, "", "")
 
@@ -257,7 +344,7 @@ def menu_row(+row: Nat, +last: Nat, width: Nat, +menu: Menu.Snapshot) -> String:
 
 def narrow_menu(width: Nat, menu: Menu.Snapshot) -> Bool:
   match menu:
-    case Menu.Snapshot{_, active, _, _, _}:
+    case Menu.Snapshot{_, _, _, active, _, _, _, _, _}:
       Layout.library_in_list(width, active)
 
 def selected_entry(view: View) -> Maybe<&2, Catalog.Entry>:
@@ -265,10 +352,14 @@ def selected_entry(view: View) -> Maybe<&2, Catalog.Entry>:
     case View{_, _, items, selected, _, _, _, _, _}:
       List.get(&2, Catalog.Entry, items, selected)
 
-def artwork_box(slot: Artwork.Slot, item: Maybe<&2, Catalog.Entry>, lookup: Bool) -> Artwork.Box:
+def artwork_box(+slot: Artwork.Slot, item: Maybe<&2, Catalog.Entry>, lookup: Bool) -> Artwork.Box:
   match item:
     case Some{Catalog.Song{track}}:
       Artwork.song_box(slot, Some{track}, lookup)
+    case Some{Catalog.Artist{Catalog.ArtistId{id}, _, _, cover}}:
+      Artwork.entity_box(slot, id, cover)
+    case Some{Catalog.Playlist{Catalog.PlaylistId{+id}, _, _, cover}}:
+      Bool.pick(Artwork.Box, special_playlist(id), Artwork.Box{slot, None{}, ""}, Artwork.entity_box(slot, id, cover))
     case _:
       Artwork.Box{slot, None{}, ""}
 
@@ -279,26 +370,29 @@ def metadata(width: Nat, row: Nat, item: Maybe<&2, Catalog.Entry>) -> String:
   match row item:
     case 0n Some{Catalog.Song{Music.Track{_, title, _, _, _, _}}}:
       fit_color(width, Terminal.csi("1m"), " " ++ title)
-    case 0n Some{Catalog.Artist{_, title, _}}:
-      fit_color(width, Terminal.csi("1m"), " " ++ title)
-    case 0n Some{Catalog.Playlist{_, title, _}}:
+    case 0n Some{Catalog.Artist{_, title, _, _}}:
+      fit_color(width, Terminal.csi("1;36m"), " ♟  " ++ title)
+    case 0n Some{Catalog.Playlist{_, title, _, _}}:
       fit_color(width, Terminal.csi("1m"), " " ++ title)
     case 1n Some{Catalog.Song{Music.Track{_, _, artist, _, _, _}}}:
       fit_color(width, "", " " ++ artist)
-    case 1n Some{Catalog.Artist{_, _, description}}:
-      fit_color(width, "", " " ++ description)
-    case 1n Some{Catalog.Playlist{_, _, description}}:
-      fit_color(width, "", " " ++ description)
+    case 1n Some{Catalog.Artist{_, _, +description, _}}:
+      fit_color(width, "", " " ++ Bool.pick(String, artist_profile(description), artist_profile_line(description, 0n), description))
+    case 2n Some{Catalog.Artist{_, _, +description, _}}:
+      fit_color(width, "", " " ++ Bool.pick(String, artist_profile(description), artist_profile_line(description, 1n), ""))
+    case 1n Some{Catalog.Playlist{Catalog.PlaylistId{+id}, _, description, _}}:
+      fit_color(width, "", playlist_metadata_description(id, description))
     case 2n Some{Catalog.Song{Music.Track{_, _, _, _, Some{album}, _}}}:
       fit_color(width, Terminal.csi("3;90m"), " " ++ album)
     case 3n Some{Catalog.Song{Music.Track{Music.TrackId{id}, _, _, _, _, _}}}:
       fit_color(width, "", " ID: " ++ id)
-    case 3n Some{Catalog.Artist{Catalog.ArtistId{id}, _, _}}:
+    case 3n Some{Catalog.Artist{Catalog.ArtistId{id}, _, _, _}}:
       fit_color(width, "", "ID: " ++ id)
-    case 3n Some{Catalog.Playlist{Catalog.PlaylistId{id}, _, _}}:
-      fit_color(width, "", " ID: " ++ id)
+    case 3n Some{Catalog.Playlist{Catalog.PlaylistId{+id}, _, _, _}}:
+      fit_color(width, "", playlist_metadata_id(id))
     case 4n Some{Catalog.Song{Music.Track{_, _, _, _, _, Some{duration}}}}:
       fit_color(width, "", " Duration: " ++ Duration.format(duration))
+
     case _ _:
       fit_color(width, "", "")
 
@@ -316,12 +410,17 @@ def detail_row(width: Nat, +row: Nat, detail: Details) -> String:
     case Details{item, +cover, image, background, _}:
       detail_body(Nat.is_lt(row, cover), image, width, row, cover, item, background)
 
+def snapshot_favorites(menu: Menu.Snapshot) -> List<&2, Music.Track>:
+  match menu:
+    case Menu.Snapshot{_, favorites, _, _, _, _, _, _, _}:
+      favorites
+
 def panes(show_menu: Bool, widths: Layout.Columns, +row: Nat, last: Nat, item: Maybe<&2, Rows.Lane>, selected: Nat, detail: Details, heading: String, +menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>) -> String:
   match show_menu widths:
     case True{} Layout.Columns{_, center, _}:
       menu_row(row, last, center, menu)
     case False{} Layout.Columns{left, center, right}:
-      menu_row(row, last, left, menu) ++ center_cells(center, heading, item, selected, playing) ++ detail_row(right, row, detail)
+      menu_row(row, last, left, menu) ++ center_cells(center, heading, item, selected, playing, snapshot_favorites(menu)) ++ detail_row(right, row, detail)
 
 def content_row(+widths: Layout.Columns, row: Nat, last: Nat, item: Maybe<&2, Rows.Lane>, selected: Nat, detail: Details, heading: String, +menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>) -> String:
   match widths:

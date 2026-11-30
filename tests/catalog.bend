@@ -35,7 +35,7 @@ def search(row: String) -> String:
   "{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[" ++ tab(shelf("musicShelfRenderer", row)) ++ "]}}}"
 
 def entity(id: String, kind: String) -> String:
-  row(title() ++ "," ++ flex("{\"text\":\"Description\"}"), ",\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"" ++ id ++ "\",\"browseEndpointContextSupportedConfigs\":{\"browseEndpointContextMusicConfig\":{\"pageType\":\"MUSIC_PAGE_TYPE_" ++ kind ++ "\"}}}}")
+  row(title() ++ "," ++ flex("{\"text\":\"Description\"}"), ",\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"" ++ id ++ "\",\"browseEndpointContextSupportedConfigs\":{\"browseEndpointContextMusicConfig\":{\"pageType\":\"MUSIC_PAGE_TYPE_" ++ kind ++ "\"}}}},\"thumbnail\":{\"musicThumbnailRenderer\":{\"thumbnail\":{\"thumbnails\":[{\"url\":\"https://yt3.googleusercontent.com/entity=w120-h120-l90-rj\"}]}}}")
 
 def playlist_browse(row: String) -> String:
   "{\"contents\":{\"twoColumnBrowseResultsRenderer\":{\"secondaryContents\":{\"sectionListRenderer\":{\"contents\":[" ++ shelf("musicPlaylistShelfRenderer", row) ++ "]}}}}}"
@@ -44,7 +44,8 @@ def continuation_reply(rows: String) -> String:
   "{\"onResponseReceivedActions\":[{\"differentAction\":{}},{\"appendContinuationItemsAction\":{\"continuationItems\":[" ++ rows ++ "]}}]}"
 
 def artist_browse(row: String) -> String:
-  "{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[" ++ tab(shelf("musicShelfRenderer", row)) ++ "]}}}"
+  "{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[" ++ tab("{\"musicShelfRenderer\":{\"title\":{\"runs\":[{\"text\":\"Top songs\"}]},\"contents\":[" ++ row ++ "]}}") ++ "]}}}"
+
 
 def verify_song(result: Catalog.Search, seconds: U32) -> IO(Unit):
   match result:
@@ -52,6 +53,8 @@ def verify_song(result: Catalog.Search, seconds: U32) -> IO(Unit):
       expect(U32.is_eq(actual, seconds), "Parsed incorrect track duration.")
     case Catalog.PlaylistRows{Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Title", "Artist", None{}, _, Some{actual}}} <> Nil{}, None{}, ""}:
       expect(U32.is_eq(actual, seconds), "Parsed incorrect playlist track duration.")
+    case Catalog.Rows{Catalog.Playlist{_, _, _, _} <> Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Title", "Artist", None{}, _, Some{actual}}} <> Nil{}}:
+      expect(U32.is_eq(actual, seconds), "Parsed incorrect artist top-song duration.")
     case _:
       IO.die(Unit, 1, "Provider track or duration missing.")
 
@@ -75,17 +78,18 @@ def check_cover(url: String, expected: String) -> IO(Unit):
 
 def verify_artist(result: Catalog.Search) -> IO(Unit):
   match result:
-    case Catalog.Rows{Catalog.Artist{Catalog.ArtistId{"UCabcdefghijklmnopqrstuv"}, "Title", "Description"} <> Nil{}}:
+    case Catalog.Rows{Catalog.Artist{Catalog.ArtistId{"UCabcdefghijklmnopqrstuv"}, "Title", "Description", Some{"https://yt3.googleusercontent.com/entity=w1024-h1024-l90-rj"}} <> Nil{}}:
       IO.pure(Unit, Unit{})
     case _:
       IO.die(Unit, 1, "Valid artist did not produce an artist entry.")
 
 def verify_playlist(result: Catalog.Search) -> IO(Unit):
   match result:
-    case Catalog.Rows{Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "Title", "Description"} <> Nil{}}:
+    case Catalog.Rows{Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "Title", "Description", Some{"https://yt3.googleusercontent.com/entity=w1024-h1024-l90-rj"}} <> Nil{}}:
       IO.pure(Unit, Unit{})
     case _:
       IO.die(Unit, 1, "Valid playlist did not produce a playlist entry.")
+
 
 def empty(result: Catalog.Search) -> IO(Unit):
   match result:
@@ -113,11 +117,12 @@ def main() -> IO(Unit):
     +credit : String = "{\"text\":\"Artist\"},{\"text\":\" • \"},{\"text\":\"Album\",\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"MPREb_fixture\"}}},{\"text\":\" • \"},{\"text\":\"9:04\"}"
     +fixed : String = ",\"fixedColumns\":[{\"musicResponsiveListItemFixedColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"3:05\"}]}}}]"
     +artist : Catalog.Request = Catalog.BrowseArtist{Catalog.ArtistId{"UCabcdefghijklmnopqrstuv"}}
-    +playlist : Catalog.Request = Catalog.BrowsePlaylist{Catalog.PlaylistId{"VLPLexample"}}
+    +playlist : Catalog.Request = Catalog.BrowsePlaylist{Catalog.PlaylistId{"VLPLexample"}, ""}
     verify_song(Catalog.parse(Catalog.SearchSongs{"test"}, search(song(credit, ""))), 544)
     verify_album(Catalog.parse(Catalog.SearchSongs{"test"}, search(song(credit, ""))))
     +root : String = "https://yt3.googleusercontent.com/art"
     check_cover(root ++ "=w120-h120-l90-rj", root ++ "=w1024-h1024-l90-rj")
+    check_cover("https://yt3.ggpht.com/art=w120-h120-l90-rj", "https://yt3.ggpht.com/art=w1024-h1024-l90-rj")
     check_cover(root ++ "=w1200-h1200-l90-rj", root ++ "=w1200-h1200-l90-rj")
     check_cover(root ++ "=w0-h120-l90-rj", root ++ "=w0-h120-l90-rj")
     check_cover(root ++ "=wbad-h120-l90-rj", root ++ "=wbad-h120-l90-rj")
@@ -147,13 +152,13 @@ def main() -> IO(Unit):
     +prefix : String = " лето " ++ " " ++ "A  " ++ " "
     +length : String = "      3:05 "
     +columns : String = prefix ++ "LP  " ++ length
-    expect(String.eq(View.entry_cells(28n, track, False{}, True{}), " ◎" ++ columns), "Selected track columns lost padding or cell alignment.")
-    expect(String.eq(View.entry_cells(28n, track, False{}, False{}), " ◎" ++ prefix ++ Terminal.csi("90m") ++ "LP  " ++ Terminal.csi("37m") ++ length), "Album did not use grey or leaked color into the duration.")
-    expect(String.eq(View.entry_cells(28n, track, View.entry_is_playing(track, Some{Music.TrackId{"ABCDEFGHIJK"}}), False{}), " ▶" ++ columns), "Active track marker or uniform text color changed.")
+    expect(String.eq(View.entry_cells(28n, track, False{}, True{}, []), " ◎" ++ columns), "Selected track columns lost padding or cell alignment.")
+    expect(String.eq(View.entry_cells(28n, track, False{}, False{}, []), " ◎" ++ prefix ++ Terminal.csi("90m") ++ "LP  " ++ Terminal.csi("37m") ++ length), "Album did not use grey or leaked color into the duration.")
+    expect(String.eq(View.entry_cells(28n, track, View.entry_is_playing(track, Some{Music.TrackId{"ABCDEFGHIJK"}}), False{}, []), " ▶" ++ columns), "Active track marker or uniform text color changed.")
     expect(Bool.not(View.entry_is_playing(track, Some{Music.TrackId{"LMNOPQRSTUV"}})), "An unrelated track gained the active marker.")
-    expect(String.eq(View.entry_cells(8n, Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "List", ""}, False{}, False{}), " ≅ List "), "Playlist icon was missing.")
-    +long : String = View.track_cells(28n, False{}, "Title", "Artist", None{}, Some{4294967295}, True{})
+    expect(String.eq(View.entry_cells(8n, Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "List", "", None{}}, False{}, False{}, []), " ≅ List "), "Playlist icon was missing.")
+    +long : String = View.track_cells(28n, False{}, False{}, True{}, "Title", "Artist", None{}, Some{4294967295}, True{})
     expect(Nat.is_eq(Frame.width(long), 28n) && String.ends_with(long, "1193046:28:15 "), "A long clock overflowed its row or showed a different time.")
-    +unknown : String = View.track_cells(28n, False{}, "лето界", "A", None{}, None{}, True{})
+    +unknown : String = View.track_cells(28n, False{}, False{}, True{}, "лето界", "A", None{}, None{}, True{})
     expect(String.eq(unknown, " ◎ лето  A" ++ String.repeat(" ", 18n)), "Unknown album or duration shifted the other columns.")
     IO.print("Typed catalog tests passed.")

@@ -47,5 +47,5 @@ def collect(remaining: Nat, state: Scan, +family: Catalog.AddressFamily, seen: L
 
 def load(id: Catalog.PlaylistId, +family: Catalog.AddressFamily) -> IO(Result<&2, &2, String, List<&2, Music.Track>>):
   do IO<Result<&2, &2, String, List<&2, Music.Track>>>:
-    first : Catalog.Search <- CatalogIO.load(Catalog.BrowsePlaylist{id}, family)
+    first : Catalog.Search <- CatalogIO.load(Catalog.BrowsePlaylist{id, ""}, family)
     collect(63n, page(first, [], []), family, [])

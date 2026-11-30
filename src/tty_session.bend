@@ -72,6 +72,12 @@ def app_menu(display: Display) -> App.Menu:
     case Display{_, _, _, _, _, app}:
       app
 
+def set_app_menu_with_status(lease: Lease, +app: App.Menu) -> Bool & Lease:
+  match lease:
+    case Lease{device, saved, input, output, Display{backgrounds, Mouse.State{point, _, _}, supported, sent, art, previous}}:
+      +repaint = App.context_closes(previous, app)
+      (repaint, Lease{device, saved, input, output, Display{backgrounds, Mouse.State{point, None{}, None{}}, supported, sent, art, app}})
+
 def set_app_menu(lease: Lease, app: App.Menu) -> Lease:
   match lease:
     case Lease{device, saved, input, output, Display{backgrounds, Mouse.State{point, _, _}, supported, sent, art, _}}:
@@ -149,10 +155,10 @@ def size(device: String) -> IO(Result<&2, &2, String, Layout.Viewport>):
     return size_reply(result)
 
 def enter_screen() -> String:
-  Terminal.csi("?1049h") ++ Terminal.csi("?25l") ++ Terminal.csi("?1006h") ++ Terminal.csi("?1003h") ++ Palette.queries(1n, 0) ++ Palette.sequence("11;?") ++ Palette.sequence("22;?pointer") ++ Graphics.probe()
+  Terminal.csi("?1049h") ++ Terminal.csi("?25l") ++ Terminal.csi("?1006h") ++ Terminal.csi("?1003h") ++ Terminal.csi(">1u") ++ Palette.queries(1n, 0) ++ Palette.sequence("11;?") ++ Palette.sequence("22;?pointer") ++ Graphics.probe()
 
 def leave_screen(shape: Mouse.Shape) -> String:
-  pop_pointer(shape) ++ Terminal.csi("?1003l") ++ Terminal.csi("?1006l") ++ Terminal.csi("0m") ++ Terminal.csi("?25h") ++ Terminal.csi("?1049l")
+  pop_pointer(shape) ++ Terminal.csi("<u") ++ Terminal.csi("?1003l") ++ Terminal.csi("?1006l") ++ Terminal.csi("0m") ++ Terminal.csi("?25h") ++ Terminal.csi("?1049l")
 
 def restore_failure(restored: Probe.ProcessResult, cause: String) -> String:
   match restored:

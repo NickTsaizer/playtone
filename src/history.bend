@@ -157,17 +157,33 @@ def songs(items: List<&2, Music.Track>) -> List<&2, Catalog.Entry>:
     case track <> rest:
       Catalog.Song{track} <> songs(rest)
 
-def show_local(result: Maybe<&2, List<&2, Music.Track>>, index: Nat, first: Nat) -> Content:
+def show_tracks(result: Maybe<&2, List<&2, Music.Track>>, index: Nat, first: Nat) -> Content:
   match result:
     case None{}:
       Rejected{"Playlist no longer exists."}
     case Some{items}:
       Found{songs(items), index, first, "", Exhausted{}}
 
+def show_liked(db: Library.Library, index: Nat, first: Nat) -> Content:
+  match db:
+    case Library.Library{_, tracks, _, _}:
+      Found{songs(tracks), index, first, "", Exhausted{}}
+
+def show_local(target: Library.Target, db: Library.Library, index: Nat, first: Nat) -> Content:
+  match target:
+    case Library.Liked{}:
+      show_liked(db, index, first)
+    case Library.Custom{id}:
+      show_tracks(Library.tracks(db, Library.Custom{id}), index, first)
+    case Library.Artist{_}:
+      Rejected{"Favorite artist opens its catalog page."}
+    case Library.RecentlyPlayed{}:
+      Rejected{"Recently Played is read-only."}
+
 def materialize(page: Page, db: Library.Library) -> Page:
   match page:
     case Page{LocalPage{+target}, LocalRows{index, first}}:
-      Page{LocalPage{target}, show_local(Library.tracks(db, target), index, first)}
+      Page{LocalPage{target}, show_local(target, db, index, first)}
     case unchanged:
       unchanged
 
@@ -189,14 +205,18 @@ type Position is Data:
 def positioned(action: Position, page: Page, +items: List<&2, Catalog.Entry>, +index: Nat, +first: Nat, +visible: Nat) -> Page:
   match action:
     case ClampList{}:
-      replace_cursor(page, Selection.clamp(List.length(&2, Catalog.Entry, items), index), Selection.clamp_first(Rows.total(items), visible, first))
-    case SelectRow{key}:
+      +clamped = Selection.clamp(List.length(&2, Catalog.Entry, items), index)
+      +chosen = Rows.selectable_index(True{}, items, clamped)
+      replace_cursor(page, chosen, Selection.clamp_first(Rows.total(items), visible, first))
+    case SelectRow{+key}:
       +count = List.length(&2, Catalog.Entry, items)
-      +chosen = Selection.clamp(count, Rows.requested(key, items, index, visible, count))
+      +requested = Selection.clamp(count, Rows.requested(key, items, index, visible, count))
+      +chosen = Rows.selectable_index(Rows.forward_key(key), items, requested)
       +start = Selection.clamp_first(Rows.total(items), visible, first)
       replace_cursor(page, chosen, Rows.reveal(visible, Rows.locate(items, chosen, 0n), start))
     case SelectIndex{chosen}:
-      replace_cursor(page, Selection.clamp(List.length(&2, Catalog.Entry, items), chosen), first)
+      +clamped = Selection.clamp(List.length(&2, Catalog.Entry, items), chosen)
+      replace_cursor(page, Rows.selectable_index(True{}, items, clamped), first)
     case ScrollList{down}:
       replace_cursor(page, index, Selection.scroll(down, first, Rows.total(items), visible))
 

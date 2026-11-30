@@ -58,6 +58,31 @@ static void pt_name(char name[17], const char *id, const char *suffix) {
   snprintf(name, 17, "%.11s%s", id, suffix);
 }
 
+// Song artwork keeps its historical filename. Entity artwork uses a bounded,
+// deterministic key so full artist/channel and playlist IDs remain distinct.
+static bool pt_art_id(const char *text) {
+  size_t length = strlen(text);
+  if (!length || length > 128) return false;
+  for (size_t i = 0; i < length; ++i) {
+    const char c = text[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '-' || c == '_')) return false;
+  }
+  return true;
+}
+
+static void pt_art_name(char name[32], const char *id, const char *suffix) {
+  if (strlen(id) == 11 && pt_id(id)) {
+    snprintf(name, 32, "%.11s%s", id, suffix);
+    return;
+  }
+  uint64_t hash = UINT64_C(14695981039346656037);
+  for (const unsigned char *p = (const unsigned char *)id; *p; ++p) {
+    hash = (hash ^ *p) * UINT64_C(1099511628211);
+  }
+  snprintf(name, 32, "a%016llx%s", (unsigned long long)hash, suffix);
+}
+
 static void pt_header(uint8_t head[PT_HEADER], uint32_t rate) {
   memset(head, 0, PT_HEADER);
   memcpy(head, "RIFF", 4);
@@ -193,8 +218,8 @@ static AVFrame *pt_open_cover(int dir, const char *name, CoverBuffer *output) {
 
 // The directory lock protects temporary files and publishes, not downloads.
 static int pt_publish_cover(int dir, const char *id, const char *name, const CoverBuffer *input) {
-  char temp[17];
-  pt_name(temp, id, ".art~");
+  char temp[32];
+  pt_art_name(temp, id, ".tmp");
   if (unlinkat(dir, temp, 0) < 0 && errno != ENOENT) return errno;
   int fd = pt_open(dir, temp, O_WRONLY | O_CREAT | O_EXCL);
   if (fd < 0) return errno;
@@ -209,8 +234,8 @@ static int pt_publish_cover(int dir, const char *id, const char *name, const Cov
 // Both the renderer and WAV writer use the same original bytes. A concurrent
 // publisher may win, in which case both callers use the published image.
 static AVFrame *pt_catalog_cover(int dir, const char *id, const char *url, CoverBuffer *output, int *error) {
-  char name[17];
-  pt_name(name, id, ".art");
+  char name[32];
+  pt_art_name(name, id, ".art");
   AVFrame *frame = pt_open_cover(dir, name, output);
   if (frame || !*url) return frame;
 

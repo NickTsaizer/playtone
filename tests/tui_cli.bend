@@ -1,4 +1,5 @@
 import Base
+import ../src/app_menu.bend as App
 import ../src/color.bend as Color
 import ../src/frame.bend as Frame
 import ../src/graphics.bend as Graphics
@@ -28,6 +29,7 @@ type Workflow is Data:
   MouseRun{}
   MotionRun{}
   CacheExactRun{}
+  CacheSeedRun{}
   CacheSkipRun{}
   CacheOfflineRun{has_cover: Bool}
   CacheRecoverRun{}
@@ -200,9 +202,10 @@ def save_library(input: File, +log: String) -> IO(File):
   do IO<File>:
     liked : File <- send_and_wait(input, log, "l", "Favorites updated.")
     created : File <- send_and_wait(liked, log, "\tnMix\r", "Playlist created.")
-    highlighted : File <- send_and_wait(created, log, Terminal.csi("B"), "| ≅ Mix")
+    highlighted : File <- send_and_wait(created, log, Terminal.csi("B"), "|✶ Favorites")
     added : File <- send_and_wait(highlighted, log, "\ta", "Track saved to playlist.")
     opened : File <- send_and_wait(added, log, "\t\r", " Mix  ")
+    await(log, "|≅ Mix")
     send_and_wait(opened, log, Terminal.csi("D"), Terminal.csi("37m") ++ "tui-fixture")
 
 def erase(count: Nat) -> String:
@@ -217,12 +220,21 @@ def fixture_track(icon: String, title: String) -> String:
 def fixture_grey_track(title: String) -> String:
   styled_fixture_track("◎", title, Terminal.csi("90m") ++ Frame.fit(12n, "Fixture LP") ++ Terminal.csi("37m"))
 
+def fixture_favorite_track(icon: String, title: String) -> String:
+  " " ++ icon ++ " " ++ title ++ " " ++ Terminal.csi("93m") ++ "✶" ++ Terminal.csi("32m") ++ String.repeat(" ", 4n) ++ " Fixture Artist " ++ Frame.fit(12n, "Fixture LP") ++ "      3:05 " ++ Terminal.csi("0m")
+
 def mouse_click(column: String, row: String) -> String:
   +params = "<0;" ++ column ++ ";" ++ row
   Terminal.csi(params ++ "M") ++ Terminal.csi(params ++ "m")
 
+def mouse_right_click(column: String, row: String) -> String:
+  Terminal.csi("<2;" ++ column ++ ";" ++ row ++ "M")
+
 def empty_lane(row: Nat, library: String, style: String) -> String:
   Frame.position(row) ++ Frame.fit(19n, library) ++ Terminal.csi("0m") ++ style ++ String.repeat(" ", 59n) ++ Terminal.csi("0m")
+
+def empty_favorites_lane(row: Nat, style: String) -> String:
+  Frame.position(row) ++ Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m") ++ style ++ String.repeat(" ", 59n) ++ Terminal.csi("0m")
 
 def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
   do IO<File>:
@@ -234,16 +246,16 @@ def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
     search : File <- send_and_wait(input, log, "/tui-fixture\r", "ID: UCabcdefghijklmnopqrstuv")
     +selected : String = Terminal.bg_index(6) ++ Terminal.csi("30m") ++ Terminal.csi("1m")
     +normal : String = black ++ Terminal.csi("37m")
-    await(log, Frame.position(2n) ++ Frame.fit(19n, " | ✶ Favorites") ++ Terminal.csi("0m"))
-    await(log, Frame.position(30n) ++ Frame.fit(19n, "   ⟳ History") ++ Terminal.csi("0m"))
-    await(log, empty_lane(3n, "", selected))
+    await(log, Frame.position(3n) ++ Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m"))
+    await(log, Frame.position(30n) ++ Frame.fit(19n, " ⟳ History") ++ Terminal.csi("0m"))
+    await(log, empty_favorites_lane(3n, selected))
     await(log, Frame.position(4n) ++ Frame.fit(19n, "") ++ Terminal.csi("0m") ++ selected ++ " ♟ Fixture Artist")
     await(log, empty_lane(5n, "", selected))
     await(log, Frame.position(9n) ++ String.repeat(" ", 19n) ++ Terminal.csi("0m") ++ normal ++ " ≅ Fixture Playlist")
     await(log, normal ++ fixture_grey_track("First Song"))
     +before_song : String <- snapshot(log)
     song : File <- send_and_wait(search, log, Terminal.csi("B"), selected ++ fixture_track("◎", "First Song"))
-    wait_log(150n, False{}, log, empty_lane(3n, "", normal), String.length(before_song))
+    wait_log(150n, False{}, log, empty_favorites_lane(3n, normal), String.length(before_song))
     wait_log(150n, False{}, log, empty_lane(5n, "", normal), String.length(before_song))
     highlighted : File <- send_and_wait(song, log, mouse_click("78", "3"), selected ++ " ♟ Fixture Artist")
     cue : File <- send_and_wait(highlighted, log, Terminal.csi("B"), "ID: ABCDEFGHIJK")
@@ -276,24 +288,51 @@ def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
     trace : String <- snapshot(log ++ ".curl")
     expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 27n), "Back or Forward reran a provider request, or retries exceeded their cap.")
 
+    back_clicked : File <- send_and_wait(branch, log, mouse_click("31", "1"), "ID: LMNOPQRSTUV")
+    forward_clicked : File <- send_and_wait(back_clicked, log, mouse_click("33", "1"), "Artists: YouTube Music search failed")
+    search_clicked : File <- send_and_wait(forward_clicked, log, mouse_click("50", "1"), Terminal.csi("37m") ++ "ipv4-eof_")
+    outside_clicked : File <- send_and_wait(search_clicked, log, mouse_click("80", "12"), "ipv4-eof")
+    await(log, nav_search)
+    focused : File <- send_and_wait(outside_clicked, log, "\t", "|≅ Mix")
+    keyboard_menu : File <- send_and_wait(focused, log, Terminal.csi("46;5u"), "Rename")
+    +keyboard_popup : String <- snapshot(log)
+    expect(String.contains(keyboard_popup, "Delete") &&
+      (String.contains(keyboard_popup, "Add to Favorites") || String.contains(keyboard_popup, "Remove from Favorites")),
+      "Ctrl+. did not show the playlist actions allowed by its current Favorites membership.")
+    dismissed : File <- send_and_wait(keyboard_menu, log, SCon{Char.from_u32(27), ""}, "Artists: YouTube Music search failed")
+    mouse_menu : File <- send_and_wait(dismissed, log, mouse_right_click("6", "5"), "Rename")
+    +mouse_popup : String <- snapshot(log)
+    expect(String.contains(mouse_popup, "Delete") &&
+      (String.contains(mouse_popup, "Add to Favorites") || String.contains(mouse_popup, "Remove from Favorites")),
+      "Right-click did not show the playlist actions allowed by its current Favorites membership.")
+    closed_menu : File <- send_and_wait(mouse_menu, log, SCon{Char.from_u32(27), ""}, "|≅ Mix")
+
     path : String <- snapshot(tty)
     stty_size(path, "15", "51")
     await(log, Frame.position(11n) ++ Terminal.csi("30m") ++ String.repeat("▔", 51n))
     await(log, Frame.position(1n) ++ black ++ " ≡ playtone" ++ String.repeat(" ", 18n) ++ nav_search ++ "     " ++ Terminal.csi("39m") ++ black ++ Terminal.csi("0m"))
     await(log, Frame.position(2n) ++ normal ++ " Artists: YouTube Music search failed")
-    focused : File <- send_and_wait(branch, log, "\t", " | ≅ Mix")
-    await(log, Frame.position(10n) ++ Frame.fit(51n, "   ⟳ History"))
-    send_and_wait(focused, log, mouse_click("6", "3") ++ mouse_click("6", "3"), "Second Song")
+    await(log, Frame.position(10n) ++ Frame.fit(51n, " ⟳ History"))
+    send_and_wait(closed_menu, log, mouse_click("6", "3") ++ mouse_click("6", "3"), "Second Song")
 
-def restart_library(input: File, +log: String) -> IO(File):
+def restart_library(input: File, +log: String, data: String) -> IO(File):
   do IO<File>:
     liked : File <- send_and_wait(input, log, "\t\r", "ID: LMNOPQRSTUV")
-    renamed : File <- send_and_wait(liked, log, "\t" ++ Terminal.csi("B") ++ "r" ++ String.repeat(SCon{Char.from_u32(127), ""}, 3n) ++ "Road\r", " | ≅ Road")
-    opened : File <- send_and_wait(renamed, log, "\r", " Road  ")
+    renamed : File <- send_and_wait(liked, log, "\t" ++ Terminal.csi("B") ++ "r" ++ String.repeat(SCon{Char.from_u32(127), ""}, 3n) ++ "Road\r", "|✶ Favorites")
+    opened : File <- send_and_wait(renamed, log, mouse_click("6", "5"), " Road  ")
+    await(log, "|≅ Road")
     removed : File <- send_and_wait(opened, log, "x", "Track removed.")
-    confirmed : File <- send_and_wait(removed, log, "\td", "Delete Road? y: yes, Esc: cancel")
-    cancelled : File <- send_and_wait(confirmed, log, "n", "search...")
-    deleted : File <- send_and_wait(cancelled, log, "dy", "Playlist deleted.")
+    confirmed : File <- send_and_wait(removed, log, "\td", "Yes, I'm sure")
+    cancelled : File <- send_and_wait(confirmed, log, SCon{Char.from_u32(27), ""}, "|≅ Road")
+    old_menu : File <- send_and_wait(cancelled, log, mouse_right_click("6", "5"), "Delete")
+    +before_confirmation : String <- snapshot(log)
+    delete_menu : File <- send_and_wait(old_menu, log, Terminal.csi("B") ++ "\r", "Yes, I'm sure")
+    +popup : String <- snapshot(log)
+    +confirmation_delta : String = String.drop(popup, String.length(before_confirmation))
+    expect(String.contains(confirmation_delta, Terminal.csi("2J") ++ Terminal.csi("1;1H")) && String.contains(confirmation_delta, "Yes, I'm sure"), "Opening delete confirmation did not clear and replace the original context menu.")
+    deleted : File <- send_and_wait(delete_menu, log, mouse_click("8", "8"), "Playlist deleted.")
+    +saved : String <- snapshot(data ++ "/playtone/library.json")
+    expect(Bool.not(String.contains(saved, "\"Road\"")), "Confirming playlist deletion did not persist the removal.")
     back : File <- send_and_wait(deleted, log, Terminal.csi("D"), "ID: LMNOPQRSTUV")
     send_and_wait(back, log, Terminal.csi("C"), "Playlist no longer exists.")
 
@@ -480,11 +519,15 @@ def mouse_panel(input: File, +log: String, data: String) -> IO(File):
     out : File <- send_and_wait(liked, log, Terminal.csi("<35;11;32M"), Terminal.csi("31m") ++ "✶")
     unliked : File <- send_and_wait(out, log, mouse_click("12", "32") ++ Terminal.csi("<35;11;32M"), footer_text(32n) ++ "  ◎")
     next : File <- send_playing(unliked, log, mouse_click("57", "32"), "Second Song")
-    await(log, green ++ fixture_track("▶", "Second Song"))
+    await(log, green ++ fixture_favorite_track("▶", "Second Song"))
     previous : File <- send_playing(next, log, mouse_click("49", "32"), "First Song")
     stopped : File <- send_and_wait(previous, log, "s", selected_style ++ fixture_track("◎", "First Song"))
+    list_keyboard_menu : File <- send_and_wait(stopped, log, Terminal.csi("46;5u"), "Add to Favorites")
+    list_keyboard_closed : File <- send_and_wait(list_keyboard_menu, log, SCon{Char.from_u32(27), ""}, "Results")
+    list_mouse_menu : File <- send_and_wait(list_keyboard_closed, log, mouse_right_click("40", "6"), "Add to Favorites")
+    list_mouse_closed : File <- send_and_wait(list_mouse_menu, log, SCon{Char.from_u32(27), ""}, "First Song")
     +placeholder : String = mouse_click("92", "32") ++ mouse_click("94", "32")
-    captured : File <- send_and_wait(stopped, log, placeholder ++ Terminal.csi("<0;98;32M"), Palette.sequence("22;>pointer"))
+    captured : File <- send_and_wait(list_mouse_closed, log, placeholder ++ Terminal.csi("<0;98;32M"), Palette.sequence("22;>pointer"))
     send(captured, "q")
 
 def sink_failure(input: File, +log: String) -> IO(File):
@@ -599,7 +642,8 @@ def paged_playlist(input: File, +log: String, data: String) -> IO(File):
     +down : String = Terminal.csi("<65;40;10M")
     +normal : String = Terminal.bg_index(0) ++ Terminal.csi("37m")
     scrolled : File <- send_and_wait(playlist, log, Terminal.csi("<65;40;1M") ++ Terminal.csi("<65;105;10M") ++ down,
-      Frame.position(3n) ++ Frame.fit(19n, "   ≅ Mix") ++ Terminal.csi("0m") ++ normal ++ fixture_grey_track("Wheel Anchor"))
+      Frame.position(3n) ++ Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m") ++ normal ++ fixture_grey_track("Wheel Anchor"))
+    await(log, Frame.position(5n) ++ Frame.fit(19n, " ≅ Mix") ++ Terminal.csi("0m"))
     curl_count(log, 6n, "Scrolling away from the end fetched another batch.")
     selected : File <- send_and_wait(scrolled, log, Terminal.csi("B"), "ID: PLFILL00002")
     rejected : File <- send_and_wait(selected, log, down ++ down, "Scroll down to retry: YouTube Music browse failed")
@@ -715,7 +759,7 @@ def cover_panel(input: File, +kitty: Bool, +log: String, tty: String, +data: Str
     expect(Bool.not(String.contains(loaded, " Selection")), "Right pane still drew a Selection heading.")
     expect(Bool.not(kitty && String.contains(loaded, "\u{1B}P0;1q")), "Sixel won over Kitty graphics.")
 
-    library : File <- send_and_wait(first, log, "\t", " | ✶ Favorites")
+    library : File <- send_and_wait(first, log, "\t", "|✶ Favorites")
     +unrelated : String <- snapshot(log)
     expect(Bool.not(String.contains(String.drop(unrelated, String.length(loaded)), image)), "A text-only update retransmitted the cover.")
     cleared : File <- send_and_wait(library, log, "\t" ++ Terminal.csi("B"), erase_cover(kitty))
@@ -800,8 +844,9 @@ def await_lookup(needed: Bool, log: String) -> IO(Unit):
 def offline_cache(input: File, +log: String, +has_cover: Bool, +recover: Bool) -> IO(File):
   do IO<File>:
     ready : File <- send(input, Graphics.kitty("i=31;OK") ++ Terminal.csi("6;20;10t"))
-    recent : File <- send_and_wait(ready, log, mouse_click("6", "30"), " | ⟳ History")
-    opened : File <- send_and_wait(recent, log, "\r", "ID: ABCDEFGHIJK")
+    recent : File <- send_and_wait(ready, log, mouse_click("6", "30"), "|⟳ History")
+    selected : File <- send_and_wait(recent, log, Terminal.csi("B"), "ID: ABCDEFGHIJK")
+    opened : File <- send(selected, "\r")
     await(log, "Fixture LP")
     await(log, "Duration: 3:05")
     +detail : String = Graphics.cursor(2n, 79n) ++ cover_image(True{})
@@ -847,9 +892,26 @@ def fixture_copy(data: String) -> IO(Unit):
 def menu_highlight(label: String) -> String:
   Terminal.csi("2G") ++ Terminal.bg_index(6) ++ Terminal.csi("30;1m") ++ label
 
+def context_rendering() -> IO(Unit):
+  items : List<&2, App.ContextItem> = [
+    App.ContextItem{"One", App.RenamePlaylist{}},
+    App.ContextItem{"Two", App.RenamePlaylist{}},
+    App.ContextItem{"Three", App.RenamePlaylist{}}
+  ]
+  +rendered = App.render(App.Context{items, 1n, 3n, 4n, 8n, 106n})
+  +plain_first = Terminal.csi("4;3H") ++ Terminal.bg_index(8) ++ Terminal.csi("37m") ++ Frame.fit(8n, " One ") ++ Terminal.csi("0m")
+  +selected_middle = Terminal.csi("5;3H") ++ Terminal.bg_index(6) ++ Terminal.csi("30;1m") ++ Frame.fit(8n, " Two ") ++ Terminal.csi("0m")
+  +plain_last = Terminal.csi("6;3H") ++ Terminal.bg_index(8) ++ Terminal.csi("37m") ++ Frame.fit(8n, " Three ") ++ Terminal.csi("0m")
+  do IO<Unit>:
+    expect(String.contains(rendered, plain_first), "Context menu incorrectly highlighted an item above the selection.")
+    expect(String.contains(rendered, selected_middle), "Context menu did not highlight exactly the selected item.")
+    expect(String.contains(rendered, plain_last), "Context menu incorrectly highlighted items below the selection.")
+    return Unit{}
+
 def menu_workflow(pipe: File, +log: String, tty: String, +data: String) -> IO(File):
   do IO<File>:
-    +restored : String = Frame.position(2n) ++ Frame.fit(19n, " | ✶ Favorites") ++ Terminal.csi("0m") ++ Terminal.bg_index(0)
+    context_rendering()
+    +restored : String = Frame.position(3n) ++ Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m") ++ Terminal.bg_index(0)
     await(log, Frame.position(1n) ++ Terminal.bg_index(0) ++ " ≡ playtone")
     clicked : File <- send_and_wait(pipe, log, mouse_click("1", "1") ++ mouse_click("11", "1"), menu_highlight(" Import playlists"))
     shown : String <- snapshot(log)
@@ -858,7 +920,15 @@ def menu_workflow(pipe: File, +log: String, tty: String, +data: String) -> IO(Fi
     opened : File <- send_and_wait(dismissed, log, "M", menu_highlight(" Import playlists"))
     quit_hover : File <- send_and_wait(opened, log, Terminal.csi("<35;5;3M"), menu_highlight(" Quit"))
     import_hover : File <- send_and_wait(quit_hover, log, Terminal.csi("<35;5;2M"), menu_highlight(" Import playlists"))
-    down : File <- send_and_wait(import_hover, log, Terminal.csi("B"), menu_highlight(" Quit"))
+    hover_out : File <- send(import_hover, Terminal.csi("<35;50;5M"))
+    +after_hover : String <- snapshot(log)
+    expect(String.contains(after_hover, menu_highlight(" Import playlists")), "Moving the pointer outside closed the app menu.")
+    outside_down : File <- send(hover_out, Terminal.csi("<0;50;5M"))
+    +after_down : String <- snapshot(log)
+    expect(String.contains(after_down, menu_highlight(" Import playlists")), "Pressing outside the menu closed it before the click completed.")
+    outside_click : File <- send_and_wait(outside_down, log, Terminal.csi("<0;50;5m"), restored)
+    reopened : File <- send_and_wait(outside_click, log, "M", menu_highlight(" Import playlists"))
+    down : File <- send_and_wait(reopened, log, Terminal.csi("B"), menu_highlight(" Quit"))
     up : File <- send_and_wait(down, log, Terminal.csi("A"), menu_highlight(" Import playlists"))
     closed : File <- send_and_wait(up, log, SCon{Char.from_u32(27), ""}, restored)
     missing : File <- send_and_wait(closed, log, mouse_click("2", "1") ++ mouse_click("13", "2"), "Could not read Drift playlists.json:")
@@ -961,6 +1031,13 @@ def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, +data: S
         before : String <- snapshot(log)
         wait_log(700n, False{}, log, face_mark("▶"), String.length(before))
         send(playing, "q")
+    case CacheSeedRun{}:
+      do IO<File>:
+        selected : File <- first_song(pipe, log)
+        playing : File <- send_playing(selected, log, "\r", "First Song")
+        before : String <- snapshot(log)
+        wait_log(900n, False{}, log, "0:11", String.length(before))
+        send(playing, "q")
     case CacheSkipRun{}:
       skip_during_fill(pipe, log, data)
     case CacheOfflineRun{has_cover}:
@@ -984,7 +1061,7 @@ def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, +data: S
         send(next, "q")
     case RestartRun{}:
       do IO<File>:
-        next : File <- restart_library(pipe, log)
+        next : File <- restart_library(pipe, log, data)
         send(next, "q")
 
 def exit_code(workflow: Workflow) -> U32:
@@ -1032,7 +1109,7 @@ def pointer_cleanup(workflow: Workflow, log: String) -> IO(Unit):
     case MouseRun{}:
       do IO<Unit>:
         output : String <- snapshot(log)
-        expect(String.contains(output, Palette.sequence("22;<") ++ Terminal.csi("?1003l")), "Quit during drag did not restore the pointer before disabling mouse reports.")
+        expect(String.contains(output, Palette.sequence("22;<") ++ Terminal.csi("<u") ++ Terminal.csi("?1003l")), "Quit during drag did not restore keyboard and pointer protocols before disabling mouse reports.")
     case _:
       IO.pure(Unit, Unit{})
 
@@ -1219,6 +1296,8 @@ def check_saved_covers(+binary: String, +fixtures: String, +scratch: String, +da
   do IO<Unit>:
     assert_art_bytes(data)
     assert_cover_bytes(data)
+    +seed : String = scratch ++ "/history-seed"
+    test(Setup{binary, fixtures, seed ++ ".fifo", seed ++ ".log", seed ++ ".tty", data}, CacheSeedRun{})
     attempts : Maybe<&2, U32> <- bytes_at(data ++ ".cover-start")
     expect(U32.is_eq(Maybe.default(&2, U32, attempts, 0), 1), "WAV fill downloaded a cover the display had already saved.")
     replay_cached(binary, fixtures, scratch ++ "/offline", data, True{})
@@ -1267,8 +1346,20 @@ def app_menu_workflows(+binary: String, +fixtures: String, +scratch: String) -> 
 
 def args(args: List<String>) -> IO(Unit):
   match args:
+    case _ <> binary <> fixtures <> +scratch <> "--library-click" <> Nil{}:
+      do IO<Unit>:
+        +data : String = scratch ++ "/data"
+        test(Setup{binary, fixtures, scratch ++ "/normal.fifo", scratch ++ "/normal.log", scratch ++ "/normal.tty", data}, NormalRun{})
+        test(Setup{binary, fixtures, scratch ++ "/restart.fifo", scratch ++ "/restart.log", scratch ++ "/restart.tty", data}, RestartRun{})
+        IO.print("Library single-click PTY integration tests passed.")
     case _ <> binary <> fixtures <> scratch <> "--app-menu" <> Nil{}:
       app_menu_workflows(binary, fixtures, scratch)
+    case _ <> binary <> fixtures <> +scratch <> "--mouse-panel" <> Nil{}:
+      do IO<Unit>:
+        +data : String = scratch ++ "/data"
+        make_audio(data ++ ".wav", "16")
+        test(Setup{binary, fixtures, scratch ++ "/mouse.fifo", scratch ++ "/mouse.log", scratch ++ "/mouse.tty", data}, MouseRun{})
+        IO.print("Mouse panel PTY integration tests passed.")
     case _ <> binary <> fixtures <> +scratch <> "--motion" <> Nil{}:
       test(Setup{binary, fixtures, scratch ++ "/motion.fifo", scratch ++ "/motion.log", scratch ++ "/motion.tty", scratch ++ "/motion"}, MotionRun{})
     case _ <> binary <> fixtures <> scratch <> "--covers" <> Nil{}:

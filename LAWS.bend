@@ -1,4 +1,17 @@
 import Base
+import ./src/app_menu.bend as AppMenu
+import ./src/list_pointer.bend as ListPointer
+import ./src/palette.bend as Palette
+import ./src/unicode_width.bend as UnicodeWidth
+import ./src/drift_import.bend as Drift
+import ./src/cover_state.bend as CoverState
+import ./src/mouse.bend as Mouse
+import ./src/library.bend as Library
+import ./src/ytmusic.bend as Music
+import ./src/graphics.bend as Graphics
+import ./src/network_retry.bend as Retry
+import ./src/result_rows.bend as Rows
+import ./src/library_menu.bend as LibraryMenu
 import ./src/artwork.bend as Artwork
 import ./src/color.bend as Color
 import ./src/playback.bend as Playback
@@ -7,16 +20,13 @@ import ./src/listened.bend as Listened
 import ./src/json.bend as Json
 import ./src/catalog.bend as Catalog
 import ./src/safe_text.bend as Text
-import ./src/ytmusic.bend as Music
 import ./src/layout.bend as Layout
 import ./src/keys.bend as Keys
 import ./src/frame.bend as Frame
 import ./src/selection.bend as Selection
 import ./src/history.bend as History
 import ./src/duration.bend as Duration
-import ./src/library.bend as Library
 import ./src/controls.bend as Controls
-import ./src/mouse.bend as Mouse
 import ./src/player_panel.bend as Panel
 import ./src/tui_view.bend as View
 import ./src/terminal.bend as Terminal
@@ -96,12 +106,10 @@ law track_activation_routes_to_audio:
 law artist_activation_routes_to_artist_page:
   for id: Catalog.ArtistId
   for title: String
-  {Catalog.activate(Some{Catalog.Artist{id, title, ""}}) == Catalog.OpenPage{title, Catalog.BrowseArtist{id}} : Catalog.Action}
+  {Catalog.activate(Some{Catalog.Artist{id, title, "", None{}}}) == Catalog.OpenPage{"", Catalog.BrowseArtist{id}} : Catalog.Action}
 
 law playlist_activation_routes_to_playlist_page:
-  for id: Catalog.PlaylistId
-  for title: String
-  {Catalog.activate(Some{Catalog.Playlist{id, title, ""}}) == Catalog.OpenPage{title, Catalog.BrowsePlaylist{id}} : Catalog.Action}
+  {Catalog.activate(Some{Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "Title", "", None{}}}) == Catalog.OpenPage{"Title", Catalog.BrowsePlaylist{Catalog.PlaylistId{"VLPLexample"}, ""}} : Catalog.Action}
 
 law empty_selection_emits_no_action:
   {Catalog.activate(None{}) == Catalog.NoAction{} : Catalog.Action}
@@ -545,4 +553,234 @@ law non_song_rows_do_not_advance_queue_index:
   for id: Catalog.ArtistId
   for title: String
   for track: Music.Track
-  {Controls.capture([Catalog.Artist{id, title, ""}, Catalog.Song{track}], 1n) == Controls.Queue{[track], 0n} : Controls.Queue}
+  {Controls.capture([Catalog.Artist{id, title, "", None{}}, Catalog.Song{track}], 1n) == Controls.Queue{[track], 0n} : Controls.Queue}
+
+
+law audio_refill_never_runs_above_high_water:
+  for remaining: U32
+  for queued: U32
+  {Sink.refill_if(True{}, remaining, queued) == U32.min(remaining, U32.sub(Sink.high_water(), queued)) : U32}
+
+law audio_refill_is_disabled_above_low_water:
+  {Sink.refill_frames(1000, 2881) == 0 : U32}
+
+law audio_refill_fills_to_high_water:
+  {Sink.refill_frames(2000, 2880) == 960 : U32}
+
+law audio_rate_is_48khz:
+  {Sink.rate() == 48000 : U32}
+
+law listened_threshold_is_strictly_more_than_ten_seconds:
+  {(Bool.not(Listened.qualifies(480000)) && Listened.qualifies(480001)) == True{} : Bool}
+
+law listened_accumulator_saturates_at_qualification_limit:
+  {Listened.total(480000, 10000) == 480001 : U32}
+
+
+law listened_retention_is_seven_days:
+  {Listened.retention() == 604800 : U32}
+
+law retry_budget_is_bounded:
+  {Retry.count() == 5n : Nat}
+
+law retry_policy_accepts_timeout_and_rate_limit:
+  {(Retry.http_retry(408) && Retry.http_retry(429)) == True{} : Bool}
+
+law retry_policy_accepts_transient_server_errors:
+  {(Retry.http_retry(500) && Retry.http_retry(502) && Retry.http_retry(503) && Retry.http_retry(504)) == True{} : Bool}
+
+law retry_policy_rejects_client_and_unknown_errors:
+  {(Bool.not(Retry.http_retry(400)) && Bool.not(Retry.http_retry(403)) && Bool.not(Retry.http_retry(404)) && Bool.not(Retry.http_retry(501))) == True{} : Bool}
+
+law duration_format_parse_round_trip_with_hours:
+  {Duration.parse(Duration.format(3723)) == Some{3723} : Maybe<&2, U32>}
+
+law duration_format_parse_round_trip_without_hours:
+  {Duration.parse(Duration.format(125)) == Some{125} : Maybe<&2, U32>}
+
+law duration_rejects_wrong_clock_field_width:
+  {Duration.parse("1:2") == None{} : Maybe<&2, U32>}
+
+law duration_rejects_too_many_segments:
+  {Duration.parse("1:02:03:04") == None{} : Maybe<&2, U32>}
+
+law duration_formats_hours_only_when_nonzero:
+  {(Duration.format(59), Duration.format(3600)) == ("0:59", "1:00:00") : String & String}
+
+law viewport_caps_dimensions:
+  {Layout.viewport(900n, 300n) == Layout.Viewport{512n, 256n, 0n} : Layout.Viewport}
+
+
+law graphics_cell_dimensions_are_bounded:
+  {Graphics.cell_reply(["6", "23", "11"]) == Some{Graphics.CellPixels{11n, 23n}} : Maybe<&2, Graphics.Reply>}
+
+law graphics_reject_zero_cell_dimension:
+  {Graphics.cell_reply(["6", "23", "0"]) == None{} : Maybe<&2, Graphics.Reply>}
+
+
+law graphics_sixel_palette_is_capped:
+  {Graphics.sixel_palette(["?1", "0", "256"]) == Some{Graphics.SixelPalette{128}} : Maybe<&2, Graphics.Reply>}
+
+law graphics_rejects_palette_with_fewer_than_two_colors:
+  {Graphics.sixel_palette(["?1", "0", "1"]) == None{} : Maybe<&2, Graphics.Reply>}
+
+law graphics_kitty_reply_requires_exact_success:
+  {(Graphics.kitty_reply("Gi=31;OK"), Graphics.kitty_reply("Gi=32;OK"), Graphics.kitty_reply("Gi=31;FAIL")) == (Some{Graphics.KittySupported{}}, None{}, None{}) : Maybe<&2, Graphics.Reply> & Maybe<&2, Graphics.Reply> & Maybe<&2, Graphics.Reply>}
+
+law result_heading_is_not_selectable:
+  {Rows.selectable(Catalog.Playlist{Catalog.PlaylistId{"H:top"}, "Top songs", "", None{}}) == False{} : Bool}
+
+law result_song_is_selectable:
+  for track: Music.Track
+  {Rows.selectable(Catalog.Song{track}) == True{} : Bool}
+
+law result_heading_occupies_two_rows:
+  {Rows.height(Catalog.Playlist{Catalog.PlaylistId{"H:top"}, "Top songs", "", None{}}) == 2n : Nat}
+
+law result_song_occupies_one_row:
+  for track: Music.Track
+  {Rows.height(Catalog.Song{track}) == 1n : Nat}
+
+law result_artist_occupies_three_rows:
+  for id: Catalog.ArtistId
+  for title: String
+  {Rows.height(Catalog.Artist{id, title, "", None{}}) == 3n : Nat}
+
+law safe_text_sanitization_is_idempotent:
+  {Text.sanitize(Text.sanitize("a\n\u{1B}[31m界")) == Text.sanitize("a\n\u{1B}[31m界") : String}
+
+law safe_text_preserves_printable_unicode:
+  {Text.sanitize("лето 界") == "лето 界" : String}
+
+law safe_text_replaces_terminal_controls:
+  {Text.sanitize("a\nb") == "a b" : String}
+
+law app_menu_toggle_opens_import:
+  {AppMenu.toggle(AppMenu.Closed{}) == AppMenu.OnImport{} : AppMenu.Menu}
+
+law app_menu_toggle_closes_open_menu:
+  {AppMenu.toggle(AppMenu.OnQuit{}) == AppMenu.Closed{} : AppMenu.Menu}
+
+law app_menu_context_selection_maps_to_mouse_target:
+  {AppMenu.selection(AppMenu.Context{[], 3n, 2n, 4n, 10n, 80n}) == Mouse.ContextItem{3n} : Mouse.Target}
+
+law app_menu_move_does_not_exceed_last_item:
+  {AppMenu.move(AppMenu.Context{[AppMenu.ContextItem{"Only", AppMenu.RenamePlaylist{}}], 0n, 2n, 2n, 10n, 80n}, True{}) == AppMenu.Context{[AppMenu.ContextItem{"Only", AppMenu.RenamePlaylist{}}], 0n, 2n, 2n, 10n, 80n} : AppMenu.Menu}
+
+law app_menu_confirmation_transition_closes_old_context:
+  {AppMenu.context_closes(AppMenu.Context{[AppMenu.ContextItem{"Delete", AppMenu.DeletePlaylist{}}], 0n, 2n, 2n, 10n, 80n}, AppMenu.Context{[AppMenu.ContextItem{"Confirm", AppMenu.ConfirmDeletePlaylist{1}}], 0n, 2n, 2n, 10n, 80n}) == True{} : Bool}
+
+law library_menu_orders_artists_before_custom_playlists:
+  {LibraryMenu.count(Library.Library{2, [], [Library.FavoriteArtist{"UCabcdefghijklmnopqrstuv", "Saved Artist"}], [Library.Playlist{1, "Mix", []}]}) == 4n : Nat}
+
+law library_menu_maps_favorite_artist_row_to_artist_target:
+  {LibraryMenu.target(LibraryMenu.choose(LibraryMenu.init("", Library.Library{2, [], [Library.FavoriteArtist{"UCabcdefghijklmnopqrstuv", "Saved Artist"}], [Library.Playlist{1, "Mix", []}]}), 1n)) == Library.Artist{Library.FavoriteArtist{"UCabcdefghijklmnopqrstuv", "Saved Artist"}} : Library.Target}
+
+law library_menu_maps_custom_playlist_after_artists:
+  {LibraryMenu.target(LibraryMenu.choose(LibraryMenu.init("", Library.Library{2, [], [Library.FavoriteArtist{"UCabcdefghijklmnopqrstuv", "Saved Artist"}], [Library.Playlist{1, "Mix", []}]}), 2n)) == Library.Custom{1} : Library.Target}
+
+law library_menu_keeps_history_after_artists_and_playlists:
+  {LibraryMenu.target(LibraryMenu.choose(LibraryMenu.init("", Library.Library{2, [], [Library.FavoriteArtist{"UCabcdefghijklmnopqrstuv", "Saved Artist"}], [Library.Playlist{1, "Mix", []}]}), 3n)) == Library.RecentlyPlayed{} : Library.Target}
+
+
+law compact_panes_tile_at_breakpoint:
+  {Layout.panes(Layout.width_mode(55n), 55n) == Layout.Columns{0n, 55n, 0n} : Layout.Columns}
+
+law medium_panes_tile_at_breakpoint:
+  {Layout.panes(Layout.width_mode(56n), 56n) == Layout.Columns{16n, 40n, 0n} : Layout.Columns}
+
+law wide_panes_tile_at_breakpoint:
+  {Layout.panes(Layout.width_mode(88n), 88n) == Layout.Columns{15n, 50n, 23n} : Layout.Columns}
+
+law zero_height_has_no_player_or_content_rows:
+  {Layout.rows(0n) == Layout.Rows{0n, 0n, 0n} : Layout.Rows}
+
+law one_row_viewport_reserves_only_header:
+  {Layout.rows(1n) == Layout.Rows{1n, 0n, 0n} : Layout.Rows}
+
+law six_row_viewport_reserves_full_player:
+  {Layout.rows(6n) == Layout.Rows{1n, 0n, 5n} : Layout.Rows}
+
+law seven_row_viewport_adds_one_content_row:
+  {Layout.rows(7n) == Layout.Rows{1n, 1n, 5n} : Layout.Rows}
+
+law combining_acute_has_zero_terminal_width:
+  {UnicodeWidth.zero(769) == True{} : Bool}
+
+law ascii_letter_has_nonzero_terminal_width:
+  {UnicodeWidth.zero(65) == False{} : Bool}
+
+law cjk_ideograph_is_double_width:
+  {UnicodeWidth.wide(30028) == True{} : Bool}
+
+law ascii_letter_is_not_double_width:
+  {UnicodeWidth.wide(65) == False{} : Bool}
+
+law emoji_presentation_is_recognized:
+  {UnicodeWidth.emoji_presentation(35) == True{} : Bool}
+
+law palette_parses_rgb_channels:
+  {Palette.parse_rgb("rgb:00/04/08") == Some{Color.RGB{0, 4, 8}} : Maybe<&2, Color.Rgb>}
+
+law palette_parses_full_hex_channels:
+  {Palette.parse_rgb("rgb:ff/00/80") == Some{Color.RGB{255, 0, 128}} : Maybe<&2, Color.Rgb>}
+
+law palette_rejects_malformed_rgb:
+  {Palette.parse_rgb("rgb:ff/0g/80") == None{} : Maybe<&2, Color.Rgb>}
+
+law palette_rejects_out_of_range_index:
+  {Palette.parse_slot(16, "rgb:00/00/00") == None{} : Maybe<&2, Palette.Reply>}
+
+law palette_accepts_last_ansi_index:
+  {Palette.parse_slot(15, "rgb:00/00/00") == Some{Palette.Report{15, Color.RGB{0, 0, 0}}} : Maybe<&2, Palette.Reply>}
+
+law palette_pointer_flag_accepts_one:
+  {Palette.parse("22;1") == Some{Palette.PointerReport{True{}}} : Maybe<&2, Palette.Reply>}
+
+law palette_pointer_flag_accepts_zero:
+  {Palette.parse("22;0") == Some{Palette.PointerReport{False{}}} : Maybe<&2, Palette.Reply>}
+
+law palette_pointer_flag_rejects_other_values:
+  {Palette.parse("22;2") == None{} : Maybe<&2, Palette.Reply>}
+
+law drift_optional_missing_text_is_none:
+  {Drift.optional_text(Json.Scalar{}) == Some{None{}} : Maybe<&2, Maybe<&2, String>>}
+
+law drift_optional_text_preserves_string:
+  {Drift.optional_text(Json.JsonText{"Album"}) == Some{Some{"Album"}} : Maybe<&2, Maybe<&2, String>>}
+
+law drift_zero_duration_is_unknown:
+  {Drift.duration(Json.Number{Some{0}}) == Some{None{}} : Maybe<&2, Maybe<&2, U32>>}
+
+law drift_positive_duration_is_preserved:
+  {Drift.duration(Json.Number{Some{271}}) == Some{Some{271}} : Maybe<&2, Maybe<&2, U32>>}
+
+law drift_liked_songs_imports_as_favorites:
+  {Drift.named("Liked Songs", []) == Library.ImportedFavorites{[]} : Library.Imported}
+
+law drift_custom_playlist_keeps_its_name:
+  {Drift.named("Old Times", []) == Library.ImportedPlaylist{"Old Times", []} : Library.Imported}
+
+law drift_empty_object_is_an_empty_import:
+  {Drift.list_object(Json.Object{[]}) == Some{[]} : Maybe<&2, List<&2, Library.Imported>>}
+
+law drift_non_object_cannot_be_imported:
+  {Drift.list_object(Json.Scalar{}) == None{} : Maybe<&2, List<&2, Library.Imported>>}
+
+law cover_stage_without_wanted_spec_is_idle:
+  {CoverState.stage(CoverState.Idle{}, None{}, 100n, "") == CoverState.Idle{} : CoverState.Job}
+
+law cover_stage_debounces_new_spec:
+  {CoverState.stage(CoverState.Idle{}, Some{Artwork.Spec{Artwork.Source{"ABCDEFGHIJK", ""}, 1, 280, 280, 28n, 14n, 0, 0}}, 100n, "query") == CoverState.Waiting{Artwork.Spec{Artwork.Source{"ABCDEFGHIJK", ""}, 1, 280, 280, 28n, 14n, 0, 0}, 250n, "query"} : CoverState.Job}
+
+law cover_loading_job_is_not_replaced_before_completion:
+  {CoverState.stage(CoverState.Loading{Artwork.Spec{Artwork.Source{"ABCDEFGHIJK", ""}, 1, 280, 280, 28n, 14n, 0, 0}}, None{}, 100n, "") == CoverState.Loading{Artwork.Spec{Artwork.Source{"ABCDEFGHIJK", ""}, 1, 280, 280, 28n, 14n, 0, 0}} : CoverState.Job}
+
+law pointer_lane_keeps_result_index:
+  {ListPointer.result_index(Rows.Label{7n, Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Title", "Artist", None{}, None{}, None{}}}}) == 7n : Nat}
+
+law pointer_padding_keeps_owning_result_index:
+  {ListPointer.result_index(Rows.Padding{4n}) == 4n : Nat}
+
+law pointer_menu_region_targets_library_row:
+  {ListPointer.menu_region(Some{3n}, Mouse.Span{1n, 5n, 12n}, []) == [Mouse.Region{Mouse.LibraryRow{3n}, Mouse.Span{1n, 5n, 12n}, Mouse.Button{}}] : List<&2, Mouse.Region>}

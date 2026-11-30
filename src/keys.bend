@@ -19,6 +19,7 @@ type Key is Data:
   Erase{}
   Escape{}
   Interrupt{}
+  ContextMenu{}
   Pointer{event: Mouse.PointerEvent}
   PaletteReply{reply: Palette.Reply}
   GraphicsReply{reply: Graphics.Reply}
@@ -116,6 +117,8 @@ def mouse_button(valid: Bool, final: U32, code: U32, point: Mouse.Point) -> Step
   match valid final code:
     case True{} 77 0:
       emit(Pointer{Mouse.PointerDown{point}})
+    case True{} 77 2:
+      emit(Pointer{Mouse.RightClick{point}})
     case True{} 109 0:
       emit(Pointer{Mouse.Release{point}})
     case True{} 77 32:
@@ -141,6 +144,13 @@ def mouse_fields(fields: List<&2, String>, final: U32) -> Step:
   match fields:
     case SCon{'<', button} <> x <> y <> Nil{}:
       mouse_values(U32.read(button), Nat.read(x), Nat.read(y), final)
+    case _:
+      ignore()
+
+def keyboard_sequence(fields: List<&2, String>) -> Step:
+  match fields:
+    case "46" <> "5" <> Nil{}:
+      emit(ContextMenu{})
     case _:
       ignore()
 
@@ -181,6 +191,8 @@ def sequence(reversed: List<&2, U32>, final: U32) -> Step:
       graphics_reply(Graphics.device_reply(String.split(parameter_text(params, ""), ';')))
     case params 116:
       graphics_reply(Graphics.cell_reply(String.split(parameter_text(params, ""), ';')))
+    case params 117:
+      keyboard_sequence(String.split(parameter_text(params, ""), ';'))
     case _ _:
       ignore()
 

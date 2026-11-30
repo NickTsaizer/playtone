@@ -37,6 +37,18 @@ def encoded_tracks(items: List<&2, Music.Track>) -> List<&2, String>:
     case track <> rest:
       encode_track(track) <> encoded_tracks(rest)
 
+def encode_artist(artist: Library.FavoriteArtist) -> String:
+  match artist:
+    case Library.FavoriteArtist{id, name}:
+      quote_array([Json.quote(id), Json.quote(name)])
+
+def encoded_artists(items: List<&2, Library.FavoriteArtist>) -> List<&2, String>:
+  match items:
+    case Nil{}:
+      []
+    case artist <> rest:
+      encode_artist(artist) <> encoded_artists(rest)
+
 def encoded_playlists(items: List<&2, Library.Playlist>) -> List<&2, String>:
   match items:
     case Nil{}:
@@ -46,8 +58,8 @@ def encoded_playlists(items: List<&2, Library.Playlist>) -> List<&2, String>:
 
 def encode(db: Library.Library) -> String:
   match db:
-    case Library.Library{next, liked, items}:
-      quote_array(["\"playtone-library-1\"", Json.quote(U32.show(next)), quote_array(encoded_tracks(liked)), quote_array(encoded_playlists(items))]) ++ "\n"
+    case Library.Library{next, liked, artists, items}:
+      quote_array(["\"playtone-library-2\"", Json.quote(U32.show(next)), quote_array(encoded_tracks(liked)), quote_array(encoded_artists(artists)), quote_array(encoded_playlists(items))]) ++ "\n"
 
 def album(text: String) -> Maybe<&2, String>:
   match text:
@@ -98,6 +110,42 @@ def decoded_tracks(values: List<&2, Json.Value>, state: Maybe<&2, List<&2, Music
     case head <> rest Some{items}:
       decoded_tracks(rest, unique_track(decode_track(head), items))
 
+def decode_artist(value: Json.Value) -> Maybe<&2, Library.FavoriteArtist>:
+  match value:
+    case Json.Array{Json.JsonText{id} <> Json.JsonText{name} <> Nil{}}:
+      +artist : Library.FavoriteArtist = Library.FavoriteArtist{id, name}
+      Bool.pick(Maybe<&2, Library.FavoriteArtist>, Library.valid_artist(artist), Some{artist}, None{})
+    case _:
+      None{}
+
+def favorite_artist_id(artist: Library.FavoriteArtist) -> String:
+  match artist:
+    case Library.FavoriteArtist{id, _}:
+      id
+
+def unique_artist_if(found: Bool, value: Library.FavoriteArtist, previous: List<&2, Library.FavoriteArtist>) -> Maybe<&2, List<&2, Library.FavoriteArtist>>:
+  match found:
+    case True{}:
+      None{}
+    case False{}:
+      Some{value <> previous}
+
+def unique_artist(artist: Maybe<&2, Library.FavoriteArtist>, +previous: List<&2, Library.FavoriteArtist>) -> Maybe<&2, List<&2, Library.FavoriteArtist>>:
+  match artist:
+    case None{}:
+      None{}
+    case Some{+value}:
+      unique_artist_if(Library.has_favorite_artist(previous, favorite_artist_id(value)), value, previous)
+
+def decoded_artists(values: List<&2, Json.Value>, state: Maybe<&2, List<&2, Library.FavoriteArtist>>) -> Maybe<&2, List<&2, Library.FavoriteArtist>>:
+  match values state:
+    case _ None{}:
+      None{}
+    case Nil{} Some{items}:
+      Some{List.reverse(&2, Library.FavoriteArtist, items)}
+    case head <> rest Some{items}:
+      decoded_artists(rest, unique_artist(decode_artist(head), items))
+
 def playlist_if(valid: Bool, id: U32, name: String, tracks: List<&2, Music.Track>) -> Maybe<&2, Library.Playlist>:
   match valid:
     case True{}:
@@ -146,15 +194,37 @@ def library_if(valid: Bool, db: Library.Library) -> Maybe<&2, Library.Library>:
     case False{}:
       None{}
 
-def decoded(value: Maybe<&2, Json.Value>) -> Maybe<&2, Library.Library>:
+def decoded_v1(value: Maybe<&2, Json.Value>) -> Maybe<&2, Library.Library>:
   match value:
     case Some{Json.Array{Json.JsonText{"playtone-library-1"} <> Json.JsonText{number} <> Json.Array{liked} <> Json.Array{lists} <> Nil{}}}:
       do Maybe<&2, Library.Library>:
         +next : U32 <- U32.read(number)
         tracks : List<&2, Music.Track> <- decoded_tracks(liked, Some{[]})
         +playlists : List<&2, Library.Playlist> <- decoded_playlists(lists, Some{[]}, next)
-        +db : Library.Library = Library.Library{next, tracks, playlists}
+        +db : Library.Library = Library.Library{next, tracks, [], playlists}
         library_if(U32.is_lt(0, next) && Nat.is_le(List.length(&2, Library.Playlist, playlists), Library.playlist_limit()) && Nat.is_le(Library.total(db), Library.track_limit()), db)
+    case _:
+      None{}
+
+def decoded_v2(value: Maybe<&2, Json.Value>) -> Maybe<&2, Library.Library>:
+  match value:
+    case Some{Json.Array{Json.JsonText{"playtone-library-2"} <> Json.JsonText{number} <> Json.Array{liked} <> Json.Array{artists} <> Json.Array{lists} <> Nil{}}}:
+      do Maybe<&2, Library.Library>:
+        +next : U32 <- U32.read(number)
+        tracks : List<&2, Music.Track> <- decoded_tracks(liked, Some{[]})
+        +favorite_artists : List<&2, Library.FavoriteArtist> <- decoded_artists(artists, Some{[]})
+        +playlists : List<&2, Library.Playlist> <- decoded_playlists(lists, Some{[]}, next)
+        +db : Library.Library = Library.Library{next, tracks, favorite_artists, playlists}
+        library_if(U32.is_lt(0, next) && Nat.is_le(List.length(&2, Library.Playlist, playlists), Library.playlist_limit()) && Nat.is_le(Library.total(db), Library.track_limit()), db)
+    case _:
+      None{}
+
+def decoded(value: Maybe<&2, Json.Value>) -> Maybe<&2, Library.Library>:
+  match value:
+    case Some{Json.Array{Json.JsonText{"playtone-library-1"} <> _}}:
+      decoded_v1(value)
+    case Some{Json.Array{Json.JsonText{"playtone-library-2"} <> _}}:
+      decoded_v2(value)
     case _:
       None{}
 

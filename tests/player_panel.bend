@@ -78,6 +78,12 @@ def verify_cover_border() -> IO(Unit):
     expect(String.eq(border(rows), expected), "Idle footer lost the placeholder border.")
     +middle : String = Maybe.default(&2, String, List.get(&2, String, rows, 2n), "")
     expect(String.starts_with(middle, Artwork.placeholder(True{}, 10n, bg)), "Idle footer lost the centered placeholder.")
+    +main : String = Maybe.default(&2, String, List.get(&2, String, rows, 1n), "")
+    +time : String = Maybe.default(&2, String, List.get(&2, String, rows, 3n), "")
+    expect(String.contains(plain(main), "No track playing"), "Idle player did not show its empty-state label.")
+    expect(Bool.not(String.contains(plain(main), "⏮") || String.contains(plain(main), "▶") || String.contains(plain(main), "⏭")), "Idle player still rendered transport controls.")
+    expect(Bool.not(String.contains(main, "⇄ ↻")), "Idle player still rendered shuffle and repeat controls.")
+    expect(String.contains(plain(time), " --:-- ") && String.ends_with(plain(time), " --:-- "), "Idle player did not show --:-- at both ends of the timeline.")
     expect(Bool.not(has_cover(Panel.cover_box(Panel.geometry(Layout.frame(Layout.viewport(106n, 35n)), idle), idle))), "Footer without a track tried to load a cover.")
 
 def response_state(reply: Mouse.Response) -> Mouse.State:

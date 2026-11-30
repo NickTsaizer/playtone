@@ -3,15 +3,97 @@ import ./catalog.bend as Catalog
 import ./keys.bend as Keys
 import ./selection.bend as Selection
 
+def page_playlist(+id: String) -> Bool:
+  String.starts_with(id, "H:") || String.starts_with(id, "A:") ||
+    String.starts_with(id, "P:") || String.starts_with(id, "B:")
+
+def heading(entry: Catalog.Entry) -> Bool:
+  match entry:
+    case Catalog.Playlist{Catalog.PlaylistId{id}, _, _, _}:
+      String.starts_with(id, "H:")
+    case _:
+      False{}
+
+def selectable(entry: Catalog.Entry) -> Bool:
+  Bool.not(heading(entry))
+
+def entry_at(items: List<&2, Catalog.Entry>, index: Nat) -> Maybe<&2, Catalog.Entry>:
+  List.get(&2, Catalog.Entry, items, index)
+
+def selectable_found(found: Maybe<&2, Catalog.Entry>) -> Bool:
+  match found:
+    case Some{entry}:
+      selectable(entry)
+    case None{}:
+      False{}
+
+def selectable_at(items: List<&2, Catalog.Entry>, index: Nat) -> Bool:
+  selectable_found(entry_at(items, index))
+
+def find_selectable_forward(items: List<&2, Catalog.Entry>, +index: Nat) -> Maybe<&2, Nat>:
+  match items:
+    case entry <> rest:
+      Bool.pick(Maybe<&2, Nat>, selectable(entry), Some{index}, find_selectable_forward(rest, 1n+index))
+    case Nil{}:
+      None{}
+
+def find_selectable_backward(items: List<&2, Catalog.Entry>, +index: Nat) -> Maybe<&2, Nat>:
+  match items:
+    case entry <> rest:
+      Bool.pick(Maybe<&2, Nat>, selectable(entry), Some{index}, find_selectable_backward(rest, Nat.sub(index, 1n)))
+    case Nil{}:
+      None{}
+
+def choose_default(found: Maybe<&2, Nat>, index: Nat) -> Nat:
+  match found:
+    case Some{value}:
+      value
+    case None{}:
+      index
+
+def choose_forward(found: Maybe<&2, Nat>, +items: List<&2, Catalog.Entry>, +index: Nat) -> Nat:
+  match found:
+    case Some{value}:
+      value
+    case None{}:
+      choose_default(find_selectable_backward(List.reverse(&2, Catalog.Entry, List.take(&2, Catalog.Entry, items, index)), Nat.sub(index, 1n)), index)
+
+def choose_backward(found: Maybe<&2, Nat>, +items: List<&2, Catalog.Entry>, +index: Nat) -> Nat:
+  match found:
+    case Some{value}:
+      value
+    case None{}:
+      choose_default(find_selectable_forward(List.drop(&2, Catalog.Entry, items, 1n+index), 1n+index), index)
+
+def selectable_index(forward: Bool, +items: List<&2, Catalog.Entry>, +index: Nat) -> Nat:
+  match forward:
+    case True{}:
+      choose_forward(find_selectable_forward(List.drop(&2, Catalog.Entry, items, index), index), items, index)
+    case False{}:
+      choose_backward(find_selectable_backward(List.reverse(&2, Catalog.Entry, List.take(&2, Catalog.Entry, items, 1n+index)), index), items, index)
+
+def forward_key(key: Keys.Key) -> Bool:
+  match key:
+    case Keys.Up{}:
+      False{}
+    case Keys.PageUp{}:
+      False{}
+    case Keys.Home{}:
+      False{}
+    case _:
+      True{}
+
 def leading(entry: Catalog.Entry) -> Nat:
   match entry:
     case Catalog.Song{_}:
       0n
+    case Catalog.Playlist{Catalog.PlaylistId{+id}, _, _, _}:
+      Bool.pick(Nat, String.starts_with(id, "H:"), 1n, Bool.pick(Nat, page_playlist(id), 0n, 1n))
     case _:
       1n
 
-def height(entry: Catalog.Entry) -> Nat:
-  Nat.add(1n, Nat.mul(2n, leading(entry)))
+def height(+entry: Catalog.Entry) -> Nat:
+  Bool.pick(Nat, heading(entry), 2n, Nat.add(1n, Nat.mul(2n, leading(entry))))
 
 def total(items: List<&2, Catalog.Entry>) -> Nat:
   match items:

@@ -1,9 +1,16 @@
 import Base
+import ./src/app_menu.bend as AppMenu
+import ./src/graphics.bend as Graphics
+import ./src/network_retry.bend as Retry
+import ./src/result_rows.bend as Rows
+import ./src/library_menu.bend as LibraryMenu
+import ./src/mouse.bend as Mouse
+import ./src/library.bend as Library
+import ./src/ytmusic.bend as Music
 import ./LAWS.bend as Laws
 import ./src/color.bend as Color
 import ./src/playback.bend as Playback
 import ./src/audio.bend as Sink
-import ./src/ytmusic.bend as Music
 import ./src/catalog.bend as Catalog
 
 def Laws.wide_cover_uses_entire_details_column():
@@ -73,7 +80,7 @@ def Laws.track_activation_routes_to_audio(track):
 def Laws.artist_activation_routes_to_artist_page(id, title):
   {==}
 
-def Laws.playlist_activation_routes_to_playlist_page(id, title):
+def Laws.playlist_activation_routes_to_playlist_page():
   {==}
 
 def Laws.empty_selection_emits_no_action():
@@ -442,4 +449,227 @@ def Laws.cancelled_worker_cannot_advance_playhead(frames):
   {==}
 
 def Laws.non_song_rows_do_not_advance_queue_index(id, title, track):
+  {==}
+
+
+def Laws.audio_refill_never_runs_above_high_water(remaining, queued):
+  {==}
+
+def Laws.audio_refill_is_disabled_above_low_water():
+  {==}
+
+def Laws.audio_refill_fills_to_high_water():
+  {==}
+
+def Laws.audio_rate_is_48khz():
+  {==}
+
+def Laws.listened_threshold_is_strictly_more_than_ten_seconds():
+  {==}
+
+def Laws.listened_accumulator_saturates_at_qualification_limit():
+  {==}
+
+
+def Laws.listened_retention_is_seven_days():
+  {==}
+
+def Laws.retry_budget_is_bounded():
+  {==}
+
+def Laws.retry_policy_accepts_timeout_and_rate_limit():
+  {==}
+
+def Laws.retry_policy_accepts_transient_server_errors():
+  {==}
+
+def Laws.retry_policy_rejects_client_and_unknown_errors():
+  {==}
+
+def Laws.duration_format_parse_round_trip_with_hours():
+  {==}
+
+def Laws.duration_format_parse_round_trip_without_hours():
+  {==}
+
+def Laws.duration_rejects_wrong_clock_field_width():
+  {==}
+
+def Laws.duration_rejects_too_many_segments():
+  {==}
+
+def Laws.duration_formats_hours_only_when_nonzero():
+  {==}
+
+def Laws.viewport_caps_dimensions():
+  {==}
+
+
+def Laws.graphics_cell_dimensions_are_bounded():
+  {==}
+
+def Laws.graphics_reject_zero_cell_dimension():
+  {==}
+
+
+def Laws.graphics_sixel_palette_is_capped():
+  {==}
+
+def Laws.graphics_rejects_palette_with_fewer_than_two_colors():
+  {==}
+
+def Laws.graphics_kitty_reply_requires_exact_success():
+  {==}
+
+def Laws.result_heading_is_not_selectable():
+  {==}
+
+def Laws.result_song_is_selectable(track):
+  {==}
+
+def Laws.result_heading_occupies_two_rows():
+  {==}
+
+def Laws.result_song_occupies_one_row(track):
+  {==}
+
+def Laws.result_artist_occupies_three_rows(id, title):
+  {==}
+
+def Laws.safe_text_sanitization_is_idempotent():
+  {==}
+
+def Laws.safe_text_preserves_printable_unicode():
+  {==}
+
+def Laws.safe_text_replaces_terminal_controls():
+  {==}
+
+def Laws.app_menu_toggle_opens_import():
+  {==}
+
+def Laws.app_menu_toggle_closes_open_menu():
+  {==}
+
+def Laws.app_menu_context_selection_maps_to_mouse_target():
+  {==}
+
+def Laws.app_menu_move_does_not_exceed_last_item():
+  {==}
+
+def Laws.app_menu_confirmation_transition_closes_old_context():
+  {==}
+
+def Laws.library_menu_orders_artists_before_custom_playlists():
+  {==}
+
+def Laws.library_menu_maps_favorite_artist_row_to_artist_target():
+  {==}
+
+def Laws.library_menu_maps_custom_playlist_after_artists():
+  {==}
+
+def Laws.library_menu_keeps_history_after_artists_and_playlists():
+  {==}
+
+def Laws.compact_panes_tile_at_breakpoint():
+  {==}
+
+def Laws.medium_panes_tile_at_breakpoint():
+  {==}
+
+def Laws.wide_panes_tile_at_breakpoint():
+  {==}
+
+def Laws.zero_height_has_no_player_or_content_rows():
+  {==}
+
+def Laws.one_row_viewport_reserves_only_header():
+  {==}
+
+def Laws.six_row_viewport_reserves_full_player():
+  {==}
+
+def Laws.seven_row_viewport_adds_one_content_row():
+  {==}
+
+def Laws.combining_acute_has_zero_terminal_width():
+  {==}
+
+def Laws.ascii_letter_has_nonzero_terminal_width():
+  {==}
+
+def Laws.cjk_ideograph_is_double_width():
+  {==}
+
+def Laws.ascii_letter_is_not_double_width():
+  {==}
+
+def Laws.emoji_presentation_is_recognized():
+  {==}
+
+def Laws.palette_parses_rgb_channels():
+  {==}
+
+def Laws.palette_parses_full_hex_channels():
+  {==}
+
+def Laws.palette_rejects_malformed_rgb():
+  {==}
+
+def Laws.palette_rejects_out_of_range_index():
+  {==}
+
+def Laws.palette_accepts_last_ansi_index():
+  {==}
+
+def Laws.palette_pointer_flag_accepts_one():
+  {==}
+
+def Laws.palette_pointer_flag_accepts_zero():
+  {==}
+
+def Laws.palette_pointer_flag_rejects_other_values():
+  {==}
+
+def Laws.drift_optional_missing_text_is_none():
+  {==}
+
+def Laws.drift_optional_text_preserves_string():
+  {==}
+
+def Laws.drift_zero_duration_is_unknown():
+  {==}
+
+def Laws.drift_positive_duration_is_preserved():
+  {==}
+
+def Laws.drift_liked_songs_imports_as_favorites():
+  {==}
+
+def Laws.drift_custom_playlist_keeps_its_name():
+  {==}
+
+def Laws.drift_empty_object_is_an_empty_import():
+  {==}
+
+def Laws.drift_non_object_cannot_be_imported():
+  {==}
+
+def Laws.cover_stage_without_wanted_spec_is_idle():
+  {==}
+
+def Laws.cover_stage_debounces_new_spec():
+  {==}
+
+def Laws.cover_loading_job_is_not_replaced_before_completion():
+  {==}
+
+def Laws.pointer_lane_keeps_result_index():
+  {==}
+
+def Laws.pointer_padding_keeps_owning_result_index():
+  {==}
+
+def Laws.pointer_menu_region_targets_library_row():
   {==}

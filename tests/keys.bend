@@ -76,6 +76,13 @@ def pointer(events: List<&2, Keys.Key>) -> IO(Unit):
     case _:
       IO.die(Unit, 1, "SGR hover, down, drag, release, or pointer reply decoded incorrectly.")
 
+def context_inputs(events: List<&2, Keys.Key>) -> IO(Unit):
+  match events:
+    case Keys.Pointer{Mouse.RightClick{Mouse.Point{20n, 31n}}} <> Keys.ContextMenu{} <> Nil{}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Right-click or Ctrl+. did not decode as a context-menu input.")
+
 def graphics_events(events: List<&2, Keys.Key>) -> IO(Unit):
   match events:
     case Keys.GraphicsReply{Graphics.KittySupported{}} <> Keys.GraphicsReply{Graphics.SixelSupported{}} <> Keys.GraphicsReply{Graphics.SixelPalette{16}} <> Keys.GraphicsReply{Graphics.CellPixels{11n, 23n}} <> Keys.Left{} <> Nil{}:
@@ -115,7 +122,8 @@ def main() -> IO(Unit):
     discarded(decode(bytes(Palette.sequence("11;rgb:bad") ++ Palette.sequence(String.repeat("a", 100n)) ++ "x")))
     wheel(decode(bytes(Terminal.csi("<64;20;31M") ++ Terminal.csi("<69;512;256M") ++ Terminal.csi("B"))))
     pointer(decode(bytes(Terminal.csi("<35;2;31M") ++ Terminal.csi("<4;2;31M") ++ Terminal.csi("<48;3;31M") ++ Terminal.csi("<0;3;31m") ++ Palette.sequence("22;1") ++ "\r")))
-    discarded(decode(bytes(Terminal.csi("<2;20;31M") ++ Terminal.csi("<65;20;31m") ++ Terminal.csi("<65;0;2M") ++ Terminal.csi("<66;1;2M") ++ Terminal.csi("<65;;2M") ++ Palette.sequence("22;2") ++ Palette.sequence("22;1,0") ++ Terminal.csi("Mabc") ++ "x")))
+    context_inputs(decode(bytes(Terminal.csi("<2;20;31M") ++ Terminal.csi("46;5u"))))
+    discarded(decode(bytes(Terminal.csi("<65;20;31m") ++ Terminal.csi("<65;0;2M") ++ Terminal.csi("<66;1;2M") ++ Terminal.csi("<65;;2M") ++ Palette.sequence("22;2") ++ Palette.sequence("22;1,0") ++ Terminal.csi("Mabc") ++ "x")))
     graphics_events(decode(bytes(Graphics.kitty("i=31;OK") ++ Terminal.csi("?63;1;2;3;4;6;9;15;17;22;28c") ++ Terminal.csi("?1;0;16S") ++ Terminal.csi("6;23;11t") ++ Terminal.csi("D"))))
     discarded(decode(bytes(Graphics.kitty("i=32;OK") ++ Graphics.kitty("i=31;failure " ++ String.repeat("x", 120n)) ++ Terminal.csi("?4;14;24c") ++ Terminal.csi("?63;;4c") ++ Terminal.csi("6;0;11t") ++ Terminal.csi("6;100;11t") ++ Terminal.csi("?1;0;0S") ++ "x")))
     batch_order(Keys.batch(Keys.Ground{}, bytes(Terminal.csi("<35;2;6M") ++ Terminal.csi("<35;3;6M") ++ Terminal.csi("<0;3;6M") ++ Terminal.csi("<32;4;6M") ++ Terminal.csi("<32;5;6M") ++ Terminal.csi("<0;5;6m") ++ Terminal.csi("<35;6;6M") ++ Terminal.csi("B") ++ Terminal.csi("<35;7;6M") ++ Terminal.csi("<65;7;6M") ++ Terminal.csi("<35;8;6M"))))

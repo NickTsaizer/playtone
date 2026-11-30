@@ -46,7 +46,23 @@ def main() -> IO(Unit):
     expect(String.starts_with(compact, black ++ " ≡ playtone" ++ Terminal.csi("90m") ++ "≪" ++ Terminal.csi("39m") ++ " ≫  " ++ black), "Compact history arrows lost their margin beside the search field.")
     expect(String.ends_with(compact, black ++ "  " ++ Terminal.csi("90m") ++ "⌕ " ++ Terminal.csi("37m") ++ "рфейс_  " ++ Terminal.csi("39m") ++ black ++ Terminal.csi("0m")), "Compact search lost its right alignment, padding, or visible cursor.")
     expect(Bool.not(String.contains(compact, "Hidden")) && String.eq(View.message_overflow(View.top_columns(28n), "Hidden"), "Hidden"), "Compact notice did not move out of the header.")
-    +menu : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], False{}, 3n, 1n, ""}
-    expect(String.eq(View.menu_row(0n, 1n, 19n, menu), Frame.fit(19n, "   ≅ Mix") ++ Terminal.csi("0m")), "Menu scroll did not change the first visible playlist.")
-    expect(String.eq(View.menu_row(1n, 1n, 19n, menu), Frame.fit(19n, " | ⟳ History") ++ Terminal.csi("0m")), "History was not pinned or lost the position marker.")
+    +menu : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], [], 0n, False{}, 3n, 1n, 1n, "", None{}}
+    expect(String.eq(View.menu_row(0n, 1n, 19n, menu), Frame.fit(19n, "|≅ Mix") ++ Terminal.csi("0m")), "Compact library menu did not preserve its scroll offset or flush marker.")
+    expect(String.eq(View.menu_row(1n, 1n, 19n, menu), Frame.fit(19n, " ⟳ History") ++ Terminal.csi("0m")), "History was not pinned to the last row.")
+
+    +spaced : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], [], 0n, False{}, 3n, 0n, 0n, "", None{}}
+    expect(String.eq(View.menu_row(0n, 5n, 19n, spaced), Frame.fit(19n, "") ++ Terminal.csi("0m")), "Favorites did not have a top margin.")
+    expect(String.eq(View.menu_row(1n, 5n, 19n, spaced), Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m")), "Favorites marker retained padding or shifted from its button.")
+    expect(String.eq(View.menu_row(2n, 5n, 19n, spaced), Frame.fit(19n, "") ++ Terminal.csi("0m")), "Favorites did not have a bottom margin.")
+    expect(String.eq(View.menu_row(3n, 5n, 19n, spaced), Frame.fit(19n, " ≅ Mix") ++ Terminal.csi("0m")), "Custom playlists did not follow the Favorites spacing.")
+    expect(String.eq(View.menu_row(4n, 5n, 19n, spaced), Frame.fit(19n, " ≅ Road") ++ Terminal.csi("0m")), "Custom playlist rows were not aligned after the margin.")
+    expect(String.eq(View.menu_row(5n, 5n, 19n, spaced), Frame.fit(19n, " ⟳ History") ++ Terminal.csi("0m")), "History shifted from the bottom after adding Favorites margins.")
+
+    +short : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], [], 0n, False{}, 2n, 0n, 0n, "", None{}}
+    expect(String.eq(View.menu_row(0n, 3n, 19n, short), Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m")), "Short Library layout wasted a row above Favorites.")
+    +active : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], [], 0n, True{}, 1n, 1n, 0n, "", None{}}
+    expect(String.eq(View.menu_row(1n, 3n, 19n, active), Terminal.csi("96;1m") ++ Frame.fit(19n, "|≅ Mix") ++ Terminal.csi("0m")), "The selected library item was not bold bright cyan.")
+    expect(String.eq(View.menu_row(1n, 3n, 19n, short), Frame.fit(19n, " ≅ Mix") ++ Terminal.csi("0m")), "Short Library layout hid the first playlist.")
+    expect(String.eq(View.menu_row(2n, 3n, 19n, short), Frame.fit(19n, " ≅ Road") ++ Terminal.csi("0m")), "Short Library layout hid the second playlist.")
+    expect(String.eq(View.menu_row(3n, 3n, 19n, short), Frame.fit(19n, " ⟳ History") ++ Terminal.csi("0m")), "Short Library layout moved History.")
     IO.print("Frame and selection tests passed.")

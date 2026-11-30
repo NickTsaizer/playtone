@@ -113,22 +113,34 @@ def mixed_cursor(page: History.Page, +index: Nat, +first: Nat) -> IO(Unit):
 
 def padding(rows: List<&2, Rows.Lane>) -> IO(Unit):
   match rows:
-    case Rows.Padding{0n} <> Rows.Label{0n, Catalog.Artist{_, _, _}} <> Rows.Padding{0n} <> Rows.Label{1n, Catalog.Song{_}} <> Rows.Padding{2n} <> Rows.Label{2n, Catalog.Playlist{_, _, _}} <> Rows.Padding{2n} <> Rows.Label{3n, Catalog.Song{_}} <> Nil{}:
+    case Rows.Padding{0n} <> Rows.Label{0n, Catalog.Artist{_, _, _, _}} <> Rows.Padding{0n} <> Rows.Label{1n, Catalog.Song{_}} <> Rows.Padding{2n} <> Rows.Label{2n, Catalog.Playlist{_, _, _, _}} <> Rows.Padding{2n} <> Rows.Label{3n, Catalog.Song{_}} <> Nil{}:
       IO.pure(Unit, Unit{})
     case _:
       IO.die(Unit, 1, "Padding lost its artist or playlist selection index.")
 
 def single_row(rows: List<&2, Rows.Lane>) -> IO(Unit):
   match rows:
-    case [Rows.Label{0n, Catalog.Artist{_, _, _}}]:
+    case [Rows.Label{0n, Catalog.Artist{_, _, _, _}}]:
       IO.pure(Unit, Unit{})
     case _:
       IO.die(Unit, 1, "Padding hid the result in a one-row viewport.")
 
+def category_layout(+song: Catalog.Entry) -> IO(Unit):
+  do IO<Unit>:
+    +first : Catalog.Entry = Catalog.Playlist{Catalog.PlaylistId{"H:"}, "Albums", "", None{}}
+    +second : Catalog.Entry = Catalog.Playlist{Catalog.PlaylistId{"H:"}, "Singles & EPs", "", None{}}
+    +items : List<&2, Catalog.Entry> = [first, song, second, song]
+    same_offset(Nat.is_eq(Rows.total(items), 6n))
+    same_offset(Nat.is_eq(Rows.text_row(items, 0n), 1n))
+    same_offset(Nat.is_eq(Rows.text_row(items, 2n), 4n))
+    same_offset(Nat.is_eq(Rows.selectable_index(True{}, items, 0n), 1n))
+    same_offset(Nat.is_eq(Rows.selectable_index(False{}, items, 2n), 1n))
+    same_offset(Nat.is_eq(Rows.selectable_index(True{}, items, 2n), 3n))
+
 def mixed(+song: Catalog.Entry) -> IO(Unit):
   do IO<Unit>:
-    +artist : Catalog.Entry = Catalog.Artist{Catalog.ArtistId{"UCabcdefghijklmnopqrstuv"}, "Artist", ""}
-    +playlist : Catalog.Entry = Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "Playlist", ""}
+    +artist : Catalog.Entry = Catalog.Artist{Catalog.ArtistId{"UCabcdefghijklmnopqrstuv"}, "Artist", "", None{}}
+    +playlist : Catalog.Entry = Catalog.Playlist{Catalog.PlaylistId{"VLPLexample"}, "Playlist", "", None{}}
     +items : List<&2, Catalog.Entry> = [artist, song, playlist, song]
     padding(Rows.visible(items, 0n, 8n))
     single_row(Rows.visible(items, 0n, 1n))
@@ -169,5 +181,6 @@ def main() -> IO(Unit):
     failure_content(History.current(History.resolve(pending, 1n, Catalog.SearchFailed{"offline"})))
     empty_content(History.current(History.resolve(pending, 1n, Catalog.Rows{[]})))
     paging(row)
+    category_layout(row)
     mixed(row)
     IO.print("History contract tests passed.")
