@@ -11,6 +11,7 @@ import ./result_rows.bend as ResultRows
 import ./library.bend as Library
 import ./library_menu.bend as Menu
 import ./application/library_service.bend as LibraryService
+import ./application/navigation.bend as Navigation
 import ./mouse.bend as Mouse
 import ./played_cache.bend as Cache
 import ./playback.bend as Playback
@@ -132,20 +133,10 @@ def search_submit(empty: Bool, +query: String, trail: History.Trail, lookup: Cat
     case False{}:
       submit_catalog(CatalogService.SearchJob{query}, History.SearchPage{query}, TuiState.Browser{trail, Some{query}, "", menu}, lookup)
 
-def display(+trail: History.Trail, menu: Menu.Menu) -> History.Page:
-  History.materialize(History.current(trail), Menu.database(menu))
-
 def current_page(browser: TuiState.Browser) -> History.Page:
   match browser:
     case TuiState.Browser{trail, _, _, menu}:
-      display(trail, menu)
-
-def queue_of(page: History.Page) -> Controls.Queue:
-  match page:
-    case History.Page{_, History.Found{items, index, _, _, _}}:
-      Controls.capture(items, index)
-    case _:
-      Controls.Queue{[], 0n}
+      Navigation.current_page(trail, Menu.database(menu))
 
 def radio_state_for_lookup(page: History.Page, lookup: CatalogService.State) -> Maybe<&2, RadioCoordinator.State>:
   RadioCoordinator.state_of(page, CatalogService.address_family(lookup))
@@ -176,16 +167,6 @@ def edit_key(key: Keys.Key, +query: String, trail: History.Trail, notice: String
     case _:
       IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, Some{query}, notice, menu}, lookup))
 
-def navigate(movement: Bool, key: Keys.Key, trail: History.Trail, visible: Nat, menu: Menu.Menu) -> History.Trail:
-  match movement key:
-    case _ Keys.Left{}:
-      History.back(trail)
-    case _ Keys.Right{}:
-      History.forward(trail)
-    case True{} other:
-      History.position(trail, Menu.database(menu), History.SelectRow{other}, visible)
-    case _ _:
-      trail
 
 def after_edit(pair: TuiState.Browser & CatalogService.State, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, sound: PlaybackCoordinator.Sound) -> TuiState.Outcome:
   (updated, provider) = pair
@@ -198,7 +179,7 @@ def activation(action: Catalog.Action, lease: Tty.Lease, +size: Layout.Viewport,
     case Catalog.PlaySong{track}:
       do IO<TuiState.Outcome>:
         +page : History.Page = current_page(browser)
-        queue : Controls.Queue = queue_of(page)
+        queue : Controls.Queue = Navigation.queue_of(page)
         radio : Maybe<&2, RadioCoordinator.State> = radio_state_for_lookup(page, lookup)
         radio_handle : Maybe<&2, RadioCoordinator.Handle> <- RadioCoordinator.store_state(radio)
         changed : PlaybackCoordinator.Sound <- PlaybackCoordinator.sound_request(PlaybackCoordinator.PlayRequest{track, queue, 0, False{}, None{}}, PlaybackCoordinator.sound_with_radio(sound, radio_handle))
@@ -208,17 +189,10 @@ def activation(action: Catalog.Action, lease: Tty.Lease, +size: Layout.Viewport,
         updated : TuiState.Browser & CatalogService.State <- submit_catalog(CatalogService.BrowseJob{request}, History.BrowsePage{title}, browser, lookup)
         return after_edit(updated, lease, size, resize_at, painted, keys, sound)
 
-def open_local(trail: History.Trail, target: Maybe<&2, Library.Target>) -> History.Trail:
-  match target:
-    case Some{value}:
-      History.push(trail, History.Page{History.LocalPage{value}, History.LocalRows{0n, 0n}})
-    case None{}:
-      trail
-
 def local_reply(reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> TuiState.Outcome:
   match reply:
     case Menu.Reply{next, opened, notice, _}:
-      TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, TuiState.Browser{open_local(trail, opened), None{}, notice, next}, lookup, sound}}
+      TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, TuiState.Browser{Navigation.open_local(trail, opened), None{}, notice, next}, lookup, sound}}
 
 def recent_content(result: Result<&2, &2, String, List<&2, Music.Track>>) -> History.Content:
   match result:
@@ -263,7 +237,7 @@ def only_song(item: Maybe<&2, Catalog.Entry>) -> Maybe<&2, Music.Track>:
 def selected_context_items(library_focus: Bool, browser: TuiState.Browser) -> List<&2, App.ContextItem>:
   match browser:
     case TuiState.Browser{+trail, None{}, _, +menu}:
-      +page = display(trail, menu)
+      +page = Navigation.current_page(trail, Menu.database(menu))
       +db = Menu.database(menu)
       Bool.pick(List<&2, App.ContextItem>, library_focus,
         ContextMenu.library_context_items(menu),
@@ -311,7 +285,7 @@ def keyboard_context_point(library_focus: Bool, browser: TuiState.Browser, size:
       +row = Maybe.default(&2, Nat, Menu.row_on_index(last, last, menu_selected(menu), snapshot), 0n)
       Mouse.Point{2n, Nat.add(2n, row)}
     case False{} TuiState.Browser{+trail, _, _, +menu}:
-      +row = page_text_row(display(trail, menu))
+      +row = page_text_row(Navigation.current_page(trail, Menu.database(menu)))
       Mouse.Point{2n, Nat.add(2n, row)}
 
 def keyboard_context(+library_focus: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
@@ -437,13 +411,6 @@ def toggle_app_state(confirming: Bool, +app: App.Menu, session: TuiState.Session
     case False{}:
       show_app(App.toggle(app), session)
 
-def active_local(location: History.Location) -> Maybe<&2, Library.Target>:
-  match location:
-    case History.LocalPage{target}:
-      Some{target}
-    case _:
-      None{}
-
 def is_track_edit(key: Keys.Key) -> Bool:
   match key:
     case Keys.Character{'l'}:
@@ -474,7 +441,7 @@ def start_copy(id: Catalog.PlaylistId, title: String, browser: TuiState.Browser,
 def edited(reply: Menu.Reply, trail: History.Trail, lookup: CatalogService.State) -> TuiState.Browser & CatalogService.State:
   match reply:
     case Menu.Reply{menu, opened, notice, _}:
-      (TuiState.Browser{open_local(trail, opened), None{}, notice, menu}, lookup)
+      (TuiState.Browser{Navigation.open_local(trail, opened), None{}, notice, menu}, lookup)
 
 def edit_entry(+key: Keys.Key, location: History.Location, entry: Maybe<&2, Catalog.Entry>, trail: History.Trail, +menu: Menu.Menu, +lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
   match key location entry lookup:
@@ -487,7 +454,7 @@ def edit_entry(+key: Keys.Key, location: History.Location, entry: Maybe<&2, Cata
         return edited(reply, trail, lookup)
     case _ _ _ _:
       do IO<TuiState.Browser & CatalogService.State>:
-        +reply : Menu.Reply <- Menu.edit_track(key, only_song(entry), active_local(location), menu)
+        +reply : Menu.Reply <- Menu.edit_track(key, only_song(entry), Navigation.active_local(location), menu)
         log_menu(reply)
         return edited(reply, trail, lookup)
 
@@ -500,12 +467,12 @@ def track_or_nav(edit: Bool, +key: Keys.Key, +menu: Menu.Menu, +trail: History.T
   match edit:
     case True{}:
       do IO<TuiState.Outcome>:
-        result : TuiState.Browser & CatalogService.State <- edit_selection(display(trail, menu), key, trail, menu, lookup)
+        result : TuiState.Browser & CatalogService.State <- edit_selection(Navigation.current_page(trail, Menu.database(menu)), key, trail, menu, lookup)
         return after_edit(result, lease, size, resize_at, painted, keys, sound)
     case False{}:
       do IO<TuiState.Outcome>:
         +visible : Nat = Layout.visible_rows(Layout.frame(size))
-        updated : History.Trail = navigate(Selection.moves(key), key, trail, visible, menu)
+        updated : History.Trail = Navigation.navigate(Selection.moves(key), key, trail, visible, Menu.database(menu))
         next : TuiState.Browser & CatalogService.State <- request_more(Layout.usable(size) && Selection.toward_end(key), TuiState.Browser{updated, None{}, "", Menu.focus(menu, False{})}, lookup, visible, True{})
         return after_edit(next, lease, size, resize_at, painted, keys, sound)
 
@@ -617,7 +584,7 @@ def route_key(+key: Keys.Key, editing_menu: Bool, menu_focus: Bool, lease: Tty.L
     case _ _ True{} TuiState.Browser{trail, None{}, _, menu}:
       on_menu_key(key, menu, trail, lease, size, resize_at, painted, keys, lookup, sound)
     case Keys.Enter{} _ _ TuiState.Browser{trail, None{}, _, menu}:
-      activation(Catalog.activate(History.selected(display(trail, menu))), lease, size, resize_at, painted, keys, browser, lookup, sound)
+      activation(Catalog.activate(History.selected(Navigation.current_page(trail, Menu.database(menu)))), lease, size, resize_at, painted, keys, browser, lookup, sound)
     case _ _ _ TuiState.Browser{trail, None{}, _, menu}:
       track_or_nav(is_track_edit(key), key, menu, trail, lease, size, resize_at, painted, keys, lookup, sound)
 
@@ -824,7 +791,7 @@ def context_for_library(browser: TuiState.Browser) -> TuiState.Browser & List<&2
 def context_for_results(browser: TuiState.Browser) -> TuiState.Browser & List<&2, App.ContextItem>:
   match browser:
     case TuiState.Browser{+trail, _, _, +menu}:
-      +page = display(trail, menu)
+      +page = Navigation.current_page(trail, Menu.database(menu))
       +db = Menu.database(menu)
       (browser, ContextMenu.result_context_items(page, db))
 

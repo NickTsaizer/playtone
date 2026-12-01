@@ -363,6 +363,7 @@ The current tree already contains useful pieces, but some responsibilities are s
 | `catalog.bend`, `catalog_io.bend`, `ytmusic.bend` | Domain catalog values plus Infrastructure provider adapter (to be separated) |
 | `library.bend` | Domain Library values and pure mutation rules |
 | `application/library_service.bend` | Application load/command/import lifecycle and committed snapshot results |
+| `application/navigation.bend` | Pure current-page materialization, History movement, local target opening and playback queue projection |
 | `library_menu.bend` | Library menu selection/editor and cached display snapshot; no direct storage access |
 | `library_store.bend` | Infrastructure file repository, locking and atomic replacement |
 | `cover_loader.bend`, `cover_state.bend`, `artwork.bend` | Application ArtworkService plus presentation placement |
@@ -392,7 +393,9 @@ The CatalogService extraction is implemented in `application/catalog_service.ben
 
 The LibraryService extraction is implemented in `application/library_service.bend`: it owns the load/update/Drift-import workflow and is the only application-facing caller of `library_store.bend`. It converts storage commits into typed `Saved` snapshots or `SaveFailed` outcomes. `library_menu.bend` applies the returned snapshot to its menu projection; `tui.bend` no longer imports LibraryStore, and LibraryMenu no longer imports LibraryStore or DriftImport. The service currently calls the concrete storage adapter directly rather than receiving an injected repository interface; the menu still caches the latest snapshot instead of the root owning a separate LibraryService state.
 
-Remaining migration work is to formalize injectable infrastructure ports, move navigation transitions to an application update/reducer, split Queue policy from the UI-oriented controls module, and isolate AudioEngine behind explicit commands/events. Do not treat the current extractions as completion of all architecture contracts above.
+Pure navigation helpers are now extracted in `application/navigation.bend`: materializing the active page against a Library snapshot, moving through History and result selection, opening local Library targets, resolving the active local target, and capturing a playback queue from a page. TUI remains the input adapter and still translates `Keys.Key` into these transitions. This is not yet a full Browser reducer: draft/editor state, request submission, History reply application and semantic key-to-navigation intents are still coordinated in `tui.bend`.
+
+Remaining migration work is to formalize injectable infrastructure ports, replace raw key dependencies with UI-independent navigation intents and centralize Browser transitions in an application update/reducer, split Queue policy from the UI-oriented controls module, and isolate AudioEngine behind explicit commands/events. Do not treat the current extractions as completion of all architecture contracts above.
 
 ### Catalog IPv4 fallback
 
@@ -407,3 +410,7 @@ Follow-up validation after CatalogService extraction (2026-12-01): production Be
 After the LibraryService extraction, production `bend src/main.bend -o ...` code generation passed and the generated executable started with the expected CLI help. The focused checks passed: `tests/library_menu.bend`, `tests/library.bend`, the new native `tests/library_service.bend` integration test, and `tests/library_io.bend` storage integration. `tests/tui_cli.bend --app-menu` passed against the new executable, covering Drift import failures, successful import, saved playlists, Favorites and a second import. `--playlist-copy` PTY integration also passed against the new executable. `git diff --check` passed, and `rg` confirmed that neither `tui.bend` nor `library_menu.bend` imports or calls the storage/Drift modules directly.
 
 The full PTY suite currently stops in the unrelated `NormalRun` scenario while waiting for `ZYXWVUTSRQP`. The same failure reproduces with the pre-extraction `/tmp/playtone-net-o2/playtone` binary using the same freshly built harness, so it is not attributed to LibraryService. The Library-specific PTY workflows were run separately and passed. The development executable was built at `-O0` for this verification; the current installed binary has not been replaced by this refactor build.
+
+## Navigation validation (2026-12-01)
+
+`application/navigation.bend` is covered by the new `tests/navigation.bend`: local Library-page materialization, opening/resolving local targets, playback-queue capture, History Back/Forward and Up/Down/PageDown selection. The native test executable passed. Existing `tests/history.bend` and `tests/library.bend` passed unchanged. Production Bend code generation passed after wiring the module into `tui.bend`, and a fresh native `-O0` build linked and started with the expected CLI help. The new build passed the `--app-menu` and `--playlist-copy` PTY workflows. The installed binary was not replaced by this architecture refactor.
