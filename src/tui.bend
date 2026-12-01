@@ -10,7 +10,7 @@ import ./layout.bend as Layout
 import ./result_rows.bend as ResultRows
 import ./library.bend as Library
 import ./library_menu.bend as Menu
-import ./library_store.bend as Store
+import ./application/library_service.bend as LibraryService
 import ./mouse.bend as Mouse
 import ./played_cache.bend as Cache
 import ./playback.bend as Playback
@@ -1114,10 +1114,10 @@ def open_directory(result: Result<&2, &2, String, String>) -> IO(Unit):
       Errors.die(Unit, "library startup", 1, cause)
     case Done{+dir}:
       do IO<Unit>:
-        db : Result<&2, &2, String, Library.Library> <- Store.load(dir)
+        db : Result<&2, &2, String, Library.Library> <- LibraryService.load(dir)
         loaded(db, dir)
 
 def run() -> IO(Unit):
   do IO<Unit>:
-    directory : Result<&2, &2, String, String> <- Store.directory()
+    directory : Result<&2, &2, String, String> <- LibraryService.directory()
     open_directory(directory)

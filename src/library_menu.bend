@@ -1,8 +1,7 @@
 import Base
-import ./drift_import.bend as Drift
 import ./keys.bend as Keys
 import ./library.bend as Library
-import ./library_store.bend as Store
+import ./application/library_service.bend as LibraryService
 import ./selection.bend as Selection
 import ./ytmusic.bend as Music
 
@@ -261,40 +260,43 @@ def saved_notice(warning: String, menu: Menu, message: String) -> IO(Reply):
     case cause:
       report_error("library", menu, cause)
 
-def persisted(result: Store.Commit, menu: Menu, message: String, editor: Editor) -> IO(Reply):
+def persisted(result: LibraryService.Commit, menu: Menu, message: String, editor: Editor) -> IO(Reply):
   match result menu:
-    case Store.Saved{db, warning} Menu{dir, _, active, index, first, displayed, _}:
+    case LibraryService.Saved{db, warning} Menu{dir, _, active, index, first, displayed, _}:
       saved_notice(warning, Menu{dir, db, active, index, first, displayed, editor}, message)
-    case Store.SaveFailed{cause} current:
+    case LibraryService.SaveFailed{cause} current:
       report_error("library", current, "Library: " ++ cause)
 
 def perform(edit: Library.Command, +menu: Menu, message: String) -> IO(Reply):
   match menu:
     case Menu{dir, _, _, _, _, _, _}:
       do IO<Reply>:
-        result : Store.Commit <- Store.update(dir, edit)
+        result : LibraryService.Commit <- LibraryService.update(dir, edit)
         persisted(result, menu, message, MenuIdle{})
 
 def save_copy(result: Result<&2, &2, String, List<&2, Music.Track>>, title: String, +menu: Menu) -> IO(Reply):
   match result menu:
     case Done{tracks} Menu{dir, _, _, _, _, _, editor}:
       do IO<Reply>:
-        saved : Store.Commit <- Store.update(dir, Library.CopyPlaylist{title, tracks})
+        saved : LibraryService.Commit <- LibraryService.update(dir, Library.CopyPlaylist{title, tracks})
         persisted(saved, menu, "Playlist saved to Library.", editor)
     case Fail{cause} _:
       report_error("playlist copy", menu, "Could not save playlist: " ++ cause)
 
-def import_command(result: Result<&2, &2, String, Library.Command>, menu: Menu) -> IO(Reply):
+def import_result(result: LibraryService.Import, menu: Menu) -> IO(Reply):
   match result:
-    case Done{command}:
-      perform(command, menu, "Drift playlists imported.")
-    case Fail{cause}:
+    case LibraryService.Imported{commit}:
+      persisted(commit, menu, "Drift playlists imported.", MenuIdle{})
+    case LibraryService.ImportRejected{cause}:
       report_error("drift import", menu, cause)
 
-def import_drift(menu: Menu) -> IO(Reply):
-  do IO<Reply>:
-    result : Result<&2, &2, String, Library.Command> <- Drift.read()
-    import_command(result, menu)
+def import_drift(+menu: Menu) -> IO(Reply):
+  match menu:
+    case Menu{dir, _, _, _, _, _, _}:
+      do IO<Reply>:
+        result : LibraryService.Import <- LibraryService.import_drift(dir)
+        answer : Reply <- import_result(result, menu)
+        return answer
 
 def change_editor(menu: Menu, editor: Editor) -> Menu:
   match menu:
