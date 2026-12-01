@@ -26,7 +26,7 @@ import ./recommendations.bend as Recommendations
 import ./application/radio_coordinator.bend as RadioCoordinator
 import ./application/catalog_service.bend as CatalogService
 import ./track_group.bend as Groups
-import ./selection.bend as Selection
+import ./presentation/input_map.bend as InputMap
 import ./terminal.bend as Terminal
 import ./terminal_io.bend as TerminalIO
 import ./tty_session.bend as Tty
@@ -472,8 +472,9 @@ def track_or_nav(edit: Bool, +key: Keys.Key, +menu: Menu.Menu, +trail: History.T
     case False{}:
       do IO<TuiState.Outcome>:
         +visible : Nat = Layout.visible_rows(Layout.frame(size))
-        updated : History.Trail = Navigation.navigate(Selection.moves(key), key, trail, visible, Menu.database(menu))
-        next : TuiState.Browser & CatalogService.State <- request_more(Layout.usable(size) && Selection.toward_end(key), TuiState.Browser{updated, None{}, "", Menu.focus(menu, False{})}, lookup, visible, True{})
+        +intent : Maybe<&2, Navigation.Intent> = InputMap.navigation_intent(key)
+        updated : History.Trail = Navigation.navigate(intent, trail, visible, Menu.database(menu))
+        next : TuiState.Browser & CatalogService.State <- request_more(Layout.usable(size) && Navigation.toward_end(intent), TuiState.Browser{updated, None{}, "", Menu.focus(menu, False{})}, lookup, visible, True{})
         return after_edit(next, lease, size, resize_at, painted, keys, sound)
 
 def wheel_at(pane: Layout.Pane, +down: Bool, +visible: Nat, +browser: TuiState.Browser, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):

@@ -3,6 +3,7 @@ import ./keys.bend as Keys
 import ./library.bend as Library
 import ./application/library_service.bend as LibraryService
 import ./selection.bend as Selection
+import ./presentation/input_map.bend as InputMap
 import ./ytmusic.bend as Music
 
 type Editor is Data:
@@ -168,20 +169,23 @@ def scroll(menu: Menu, down: Bool, visible: Nat) -> Menu:
       +slots = custom_visible(first, visible)
       Menu{dir, db, active, index, Selection.scroll(down, first, last, slots), displayed, editor}
 
-def move(movement: Bool, menu: Menu, key: Keys.Key, +visible: Nat) -> Menu:
-  match movement menu:
-    case True{} Menu{dir, +db, active, +index, +first, displayed, editor}:
+def move_selected(found: Maybe<&2, Selection.Move>, +menu: Menu, +visible: Nat) -> Menu:
+  match found menu:
+    case Some{movement} Menu{dir, +db, active, +index, +first, displayed, editor}:
       +size = count(db)
       +regular = Nat.sub(size, 1n)
       +slots = custom_visible(first, visible)
       +step = Bool.pick(Nat, Nat.is_lt(0n, slots), slots, 1n)
-      +chosen = Selection.clamp(size, Selection.requested_index(key, index, step, size))
+      +chosen = Selection.clamp(size, Selection.requested_index(movement, index, step, size))
       +start = Selection.clamp_first(regular, step, first)
       +scrolled = Selection.offset(step, chosen, start)
       +next_first = Bool.pick(Nat, Nat.is_lt(0n, chosen) && Nat.is_lt(chosen, regular), scrolled, start)
       Menu{dir, db, active, chosen, next_first, displayed, editor}
-    case False{} current:
+    case _ current:
       current
+
+def move(found: Maybe<&2, Selection.Move>, menu: Menu, visible: Nat) -> Menu:
+  move_selected(found, menu, visible)
 
 def selected_playlist(artist: Maybe<&2, Library.FavoriteArtist>, offset: Nat, artists: List<&2, Library.FavoriteArtist>, items: List<&2, Library.Playlist>) -> Maybe<&2, Library.Playlist>:
   match artist:
@@ -356,7 +360,7 @@ def key_press(+key: Keys.Key, +menu: Menu, visible: Nat) -> IO(Reply):
     case Keys.Character{'d'} _:
       delete_editor(highlighted(menu), menu)
     case _ _:
-      report(move(Selection.moves(key), menu, key, visible), "")
+      report(move(InputMap.selection_move(key), menu, visible), "")
 
 def add_track(menu: Menu, target: Library.Target, track: Music.Track) -> IO(Reply):
   match target:

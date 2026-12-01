@@ -363,14 +363,16 @@ The current tree already contains useful pieces, but some responsibilities are s
 | `catalog.bend`, `catalog_io.bend`, `ytmusic.bend` | Domain catalog values plus Infrastructure provider adapter (to be separated) |
 | `library.bend` | Domain Library values and pure mutation rules |
 | `application/library_service.bend` | Application load/command/import lifecycle and committed snapshot results |
-| `application/navigation.bend` | Pure current-page materialization, History movement, local target opening and playback queue projection |
+| `application/navigation.bend` | Pure current-page materialization, semantic History intents, local target opening and playback queue projection |
+| `selection.bend` | Domain-independent semantic row movement and viewport selection math |
+| `presentation/input_map.bend` | Mapping physical terminal keys to application navigation intents and semantic selection moves |
 | `library_menu.bend` | Library menu selection/editor and cached display snapshot; no direct storage access |
 | `library_store.bend` | Infrastructure file repository, locking and atomic replacement |
 | `cover_loader.bend`, `cover_state.bend`, `artwork.bend` | Application ArtworkService plus presentation placement |
 | `presentation/tui/view_model.bend` | Presentation ViewModel and display-ready state derivation |
 | `tui_view.bend`, `presentation/tui/draw_prepare.bend`, `draw_present.bend`, `draw_runtime.bend`, `render_types.bend` | Presentation Renderer and its narrow input/result contract |
 | `player_panel.bend`, `frame.bend` | Presentation geometry and frame primitives |
-| `keys.bend`, `mouse.bend`, `tty_session.bend`, `terminal_io.bend` | Presentation input and Infrastructure terminal adapter |
+| `keys.bend`, `mouse.bend`, `tty_session.bend`, `terminal_io.bend` | Physical input decoding and Infrastructure terminal adapter |
 | `main.bend` | Composition root / CLI entry point |
 
 This mapping is transitional. Do not preserve a misleading dependency just because a file currently has a convenient name.
@@ -393,9 +395,9 @@ The CatalogService extraction is implemented in `application/catalog_service.ben
 
 The LibraryService extraction is implemented in `application/library_service.bend`: it owns the load/update/Drift-import workflow and is the only application-facing caller of `library_store.bend`. It converts storage commits into typed `Saved` snapshots or `SaveFailed` outcomes. `library_menu.bend` applies the returned snapshot to its menu projection; `tui.bend` no longer imports LibraryStore, and LibraryMenu no longer imports LibraryStore or DriftImport. The service currently calls the concrete storage adapter directly rather than receiving an injected repository interface; the menu still caches the latest snapshot instead of the root owning a separate LibraryService state.
 
-Pure navigation helpers are now extracted in `application/navigation.bend`: materializing the active page against a Library snapshot, moving through History and result selection, opening local Library targets, resolving the active local target, and capturing a playback queue from a page. TUI remains the input adapter and still translates `Keys.Key` into these transitions. This is not yet a full Browser reducer: draft/editor state, request submission, History reply application and semantic key-to-navigation intents are still coordinated in `tui.bend`.
+Pure navigation helpers are extracted in `application/navigation.bend`: materializing the active page against a Library snapshot, applying semantic Back/Forward/Select intents, opening local Library targets, resolving the active local target, and capturing a playback queue from a page. `History.Position.SelectRow`, `ResultRows`, and `Selection` no longer depend on `Keys.Key` or import the terminal key decoder. `presentation/input_map.bend` is the single mapping edge from physical arrows/PageUp/PageDown/Home/End to semantic `Selection.Move` and `Navigation.Intent` values. TUI and LibraryMenu translate input at that edge; the application/domain side receives only semantic operations.
 
-Remaining migration work is to formalize injectable infrastructure ports, replace raw key dependencies with UI-independent navigation intents and centralize Browser transitions in an application update/reducer, split Queue policy from the UI-oriented controls module, and isolate AudioEngine behind explicit commands/events. Do not treat the current extractions as completion of all architecture contracts above.
+This is not yet a full Browser reducer: draft/editor state, request submission and asynchronous History reply application are still coordinated in `tui.bend`. Remaining migration work is to formalize injectable infrastructure ports, centralize Browser transitions in an application update/reducer, split Queue policy from the UI-oriented controls module, and isolate AudioEngine behind explicit commands/events. Do not treat the current extractions as completion of all architecture contracts above.
 
 ### Catalog IPv4 fallback
 
@@ -413,4 +415,10 @@ The full PTY suite currently stops in the unrelated `NormalRun` scenario while w
 
 ## Navigation validation (2026-12-01)
 
-`application/navigation.bend` is covered by the new `tests/navigation.bend`: local Library-page materialization, opening/resolving local targets, playback-queue capture, History Back/Forward and Up/Down/PageDown selection. The native test executable passed. Existing `tests/history.bend` and `tests/library.bend` passed unchanged. Production Bend code generation passed after wiring the module into `tui.bend`, and a fresh native `-O0` build linked and started with the expected CLI help. The new build passed the `--app-menu` and `--playlist-copy` PTY workflows. The installed binary was not replaced by this architecture refactor.
+`application/navigation.bend` is covered by the new `tests/navigation.bend`: local Library-page materialization, opening/resolving local targets, playback-queue capture, History Back/Forward and Up/Down/PageDown selection. The native test executable passed. `tests/history.bend` and `tests/library.bend` passed. Production Bend code generation passed after wiring the module into `tui.bend`, and a fresh native `-O0` build linked and started with the expected CLI help. The new build passed the `--app-menu` and `--playlist-copy` PTY workflows. The installed binary was not replaced by this architecture refactor.
+
+## Semantic navigation input validation (2026-12-01)
+
+`History.Position.SelectRow` now stores `Selection.Move` instead of `Keys.Key`. `result_rows.bend` and `selection.bend` no longer import the terminal key module. `application/navigation.bend` accepts `Back`, `Forward` and semantic `Select` intents; `presentation/input_map.bend` maps physical arrows, page keys, Home and End into those values. Both TUI and LibraryMenu use this presentation mapping, leaving menu editing and other non-navigation key handling in their existing UI paths.
+
+Validation passed: the native `tests/navigation.bend` suite (including key-to-intent mapping, Back/Forward, row movement and near-end refill policy), `tests/keys.bend`, `tests/history.bend`, `tests/library_menu.bend`, and `tests/frame.bend`; `git diff --check`; production `bend src/main.bend -o ...` code generation; fresh native `-O0` build and `--help`; `--app-menu` and `--playlist-copy` PTY workflows. The binary was built for verification under `/tmp` and was not installed over `~/.local/bin/playtone`.

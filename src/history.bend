@@ -1,6 +1,5 @@
 import Base
 import ./catalog.bend as Catalog
-import ./keys.bend as Keys
 import ./library.bend as Library
 import ./result_rows.bend as Rows
 import ./ytmusic.bend as Music
@@ -284,7 +283,7 @@ def replace_cursor(page: Page, index: Nat, first: Nat) -> Page:
 
 type Position is Data:
   ClampList{}
-  SelectRow{key: Keys.Key}
+  SelectRow{movement: Selection.Move}
   SelectIndex{index: Nat}
   ScrollList{down: Bool}
 
@@ -294,10 +293,10 @@ def positioned(action: Position, page: Page, +items: List<&2, Catalog.Entry>, +i
       +clamped = Selection.clamp(List.length(&2, Catalog.Entry, items), index)
       +chosen = Rows.selectable_index(True{}, items, clamped)
       replace_cursor(page, chosen, Selection.clamp_first(Rows.total(items), visible, first))
-    case SelectRow{+key}:
+    case SelectRow{+movement}:
       +count = List.length(&2, Catalog.Entry, items)
-      +requested = Selection.clamp(count, Rows.requested(key, items, index, visible, count))
-      +chosen = Rows.selectable_index(Rows.forward_key(key), items, requested)
+      +requested = Selection.clamp(count, Rows.requested(movement, items, index, visible, count))
+      +chosen = Rows.selectable_index(Rows.forward_move(movement), items, requested)
       +start = Selection.clamp_first(Rows.total(items), visible, first)
       replace_cursor(page, chosen, Rows.reveal(visible, Rows.locate(items, chosen, 0n), start))
     case SelectIndex{chosen}:

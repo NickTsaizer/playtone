@@ -1,6 +1,5 @@
 import Base
 import ./catalog.bend as Catalog
-import ./keys.bend as Keys
 import ./selection.bend as Selection
 
 def page_playlist(+id: String) -> Bool:
@@ -72,16 +71,8 @@ def selectable_index(forward: Bool, +items: List<&2, Catalog.Entry>, +index: Nat
     case False{}:
       choose_backward(find_selectable_backward(List.reverse(&2, Catalog.Entry, List.take(&2, Catalog.Entry, items, 1n+index)), index), items, index)
 
-def forward_key(key: Keys.Key) -> Bool:
-  match key:
-    case Keys.Up{}:
-      False{}
-    case Keys.PageUp{}:
-      False{}
-    case Keys.Home{}:
-      False{}
-    case _:
-      True{}
+def forward_move(move: Selection.Move) -> Bool:
+  Selection.forward(move)
 
 def leading(entry: Catalog.Entry) -> Nat:
   match entry:
@@ -157,14 +148,14 @@ def cursor_index(cursor: Cursor) -> Nat:
     case Cursor{_, index, _}:
       index
 
-def requested(key: Keys.Key, +items: List<&2, Catalog.Entry>, +index: Nat, +room: Nat, count: Nat) -> Nat:
-  match key:
-    case Keys.PageUp{}:
+def requested(move: Selection.Move, +items: List<&2, Catalog.Entry>, +index: Nat, +room: Nat, count: Nat) -> Nat:
+  match move:
+    case Selection.PreviousPage{}:
       Nat.min(Nat.sub(index, 1n), cursor_index(seek(items, Nat.sub(text_row(items, index), room))))
-    case Keys.PageDown{}:
+    case Selection.NextPage{}:
       Nat.max(1n+index, cursor_index(seek(items, Nat.add(text_row(items, index), room))))
     case _:
-      Selection.requested_index(key, index, room, count)
+      Selection.requested_index(move, index, room, count)
 
 type Lane is Data:
   Label{index: Nat, entry: Catalog.Entry}

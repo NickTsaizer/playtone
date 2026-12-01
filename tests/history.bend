@@ -1,7 +1,7 @@
 import Base
 import ../src/catalog.bend as Catalog
 import ../src/history.bend as History
-import ../src/keys.bend as Keys
+import ../src/selection.bend as Selection
 import ../src/library.bend as Library
 import ../src/result_rows.bend as Rows
 import ../src/ytmusic.bend as Music
@@ -150,15 +150,15 @@ def mixed(+song: Catalog.Entry) -> IO(Unit):
     start : History.Trail = History.push(History.initial(), History.Page{History.SearchPage{"mixed"}, History.found(Catalog.Rows{items})})
     +scrolled : History.Trail = History.position(start, db, History.ScrollList{True{}}, 3n)
     mixed_cursor(History.current(scrolled), 0n, 3n)
-    +track : History.Trail = History.position(scrolled, db, History.SelectRow{Keys.Down{}}, 3n)
+    +track : History.Trail = History.position(scrolled, db, History.SelectRow{Selection.Next{}}, 3n)
     mixed_cursor(History.current(track), 1n, 3n)
-    +listed : History.Trail = History.position(track, db, History.SelectRow{Keys.PageDown{}}, 3n)
+    +listed : History.Trail = History.position(track, db, History.SelectRow{Selection.NextPage{}}, 3n)
     mixed_cursor(History.current(listed), 2n, 4n)
-    +short : History.Trail = History.position(track, db, History.SelectRow{Keys.Down{}}, 2n)
+    +short : History.Trail = History.position(track, db, History.SelectRow{Selection.Next{}}, 2n)
     mixed_cursor(History.current(short), 2n, 4n)
-    +bottom : History.Trail = History.position(listed, db, History.SelectRow{Keys.PageDown{}}, 3n)
+    +bottom : History.Trail = History.position(listed, db, History.SelectRow{Selection.NextPage{}}, 3n)
     mixed_cursor(History.current(bottom), 3n, 5n)
-    again : History.Trail = History.position(History.forward(History.back(bottom)), db, History.SelectRow{Keys.PageUp{}}, 3n)
+    again : History.Trail = History.position(History.forward(History.back(bottom)), db, History.SelectRow{Selection.PreviousPage{}}, 3n)
     mixed_cursor(History.current(again), 2n, 4n)
 
 def staged_radio(result: Maybe<&2, History.Staged>) -> IO(History.Trail):
@@ -209,7 +209,7 @@ def main() -> IO(Unit):
 
     +result : History.Trail = History.resolve(pending, 1n, Catalog.Rows{List.replicate(Catalog.Entry, 6n, row)})
     +db : Library.Library = Library.empty()
-    selected : History.Trail = History.position(History.position(result, db, History.SelectRow{Keys.End{}}, 2n), db, History.SelectRow{Keys.Up{}}, 2n)
+    selected : History.Trail = History.position(History.position(result, db, History.SelectRow{Selection.Last{}}, 2n), db, History.SelectRow{Selection.Previous{}}, 2n)
     +restored : History.Trail = History.forward(History.back(selected))
     positioned(History.current(History.position(restored, db, History.ClampList{}, 2n)), 4n)
     positioned(History.current(History.position(restored, db, History.ClampList{}, 6n)), 0n)

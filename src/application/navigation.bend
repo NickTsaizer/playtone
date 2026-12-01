@@ -1,9 +1,14 @@
 import Base
 import ../history.bend as History
-import ../keys.bend as Keys
 import ../library.bend as Library
 import ../controls.bend as Controls
 import ../ytmusic.bend as Music
+import ../selection.bend as Selection
+
+type Intent is Data:
+  Back{}
+  Forward{}
+  Select{movement: Selection.Move}
 
 def current_page(trail: History.Trail, db: Library.Library) -> History.Page:
   History.materialize(History.current(trail), db)
@@ -15,16 +20,23 @@ def queue_of(page: History.Page) -> Controls.Queue:
     case _:
       Controls.Queue{[], 0n}
 
-def navigate(movement: Bool, key: Keys.Key, trail: History.Trail, visible: Nat, db: Library.Library) -> History.Trail:
-  match movement key:
-    case _ Keys.Left{}:
+def navigate(intent: Maybe<&2, Intent>, trail: History.Trail, visible: Nat, db: Library.Library) -> History.Trail:
+  match intent:
+    case Some{Back{}}:
       History.back(trail)
-    case _ Keys.Right{}:
+    case Some{Forward{}}:
       History.forward(trail)
-    case True{} other:
-      History.position(trail, db, History.SelectRow{other}, visible)
-    case _ _:
+    case Some{Select{movement}}:
+      History.position(trail, db, History.SelectRow{movement}, visible)
+    case None{}:
       trail
+
+def toward_end(intent: Maybe<&2, Intent>) -> Bool:
+  match intent:
+    case Some{Select{movement}}:
+      Selection.toward_end(movement)
+    case _:
+      False{}
 
 def open_local(trail: History.Trail, target: Maybe<&2, Library.Target>) -> History.Trail:
   match target:

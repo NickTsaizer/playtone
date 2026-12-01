@@ -1,44 +1,49 @@
 import Base
-import ./keys.bend as Keys
 
-def requested_index(key: Keys.Key, +index: Nat, visible: Nat, count: Nat) -> Nat:
-  match key:
-    case Keys.Up{}:
+type Move is Data:
+  Previous{}
+  Next{}
+  PreviousPage{}
+  NextPage{}
+  First{}
+  Last{}
+
+def requested_index(move: Move, +index: Nat, visible: Nat, count: Nat) -> Nat:
+  match move:
+    case Previous{}:
       Nat.sub(index, 1n)
-    case Keys.Down{}:
+    case Next{}:
       1n+index
-    case Keys.PageUp{}:
+    case PreviousPage{}:
       Nat.sub(index, visible)
-    case Keys.PageDown{}:
+    case NextPage{}:
       Nat.add(index, visible)
-    case Keys.Home{}:
+    case First{}:
       0n
-    case Keys.End{}:
+    case Last{}:
       count
-    case _:
-      index
 
-def toward_end(key: Keys.Key) -> Bool:
-  match key:
-    case Keys.Down{}:
+def toward_end(move: Move) -> Bool:
+  match move:
+    case Next{}:
       True{}
-    case Keys.PageDown{}:
+    case NextPage{}:
       True{}
-    case Keys.End{}:
+    case Last{}:
       True{}
     case _:
       False{}
 
-def moves(+key: Keys.Key) -> Bool:
-  match key:
-    case Keys.Up{}:
-      True{}
-    case Keys.PageUp{}:
-      True{}
-    case Keys.Home{}:
-      True{}
+def forward(move: Move) -> Bool:
+  match move:
+    case Previous{}:
+      False{}
+    case PreviousPage{}:
+      False{}
+    case First{}:
+      False{}
     case _:
-      toward_end(key)
+      True{}
 
 def clamp(count: Nat, index: Nat) -> Nat:
   match count:
