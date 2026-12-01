@@ -84,7 +84,7 @@ def verify_neighbours() -> IO(Unit):
 
 def check_capture(queue: Controls.Queue) -> IO(Unit):
   match queue:
-    case Controls.Queue{[Music.Track{Music.TrackId{first}, _, _, _, _, _}, Music.Track{Music.TrackId{second}, _, _, _, _, _}], index}:
+    case Controls.Queue{[Controls.QueueEntry{Music.Track{Music.TrackId{first}, _, _, _, _, _}, _, _}, Controls.QueueEntry{Music.Track{Music.TrackId{second}, _, _, _, _, _}, _, _}], index}:
       do IO<Unit>:
         same(first, "ABCDEFGHIJK")
         same(second, "LMNOPQRSTUV")
@@ -99,6 +99,90 @@ def verify_capture() -> IO(Unit):
     Catalog.Playlist{Catalog.PlaylistId{"fixture"}, "Playlist", "", None{}},
     Catalog.Song{Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Second", "", None{}, None{}, None{}}}], 3n))
 
+def identity_order(order: List<&2, U32>) -> Bool:
+  match order:
+    case 0 <> 1 <> 2 <> 3 <> 4 <> Nil{}:
+      True{}
+    case _:
+      False{}
+
+def check_current_track(track: Maybe<&2, Music.Track>) -> IO(Unit):
+  match track:
+    case Some{Music.Track{Music.TrackId{id}, _, _, _, _, _}}:
+      same(id, "LMNOPQRSTUV")
+    case None{}:
+      IO.die(Unit, 1, "Shuffle lost the current track.")
+
+def entry_indices(items: List<&2, Controls.QueueEntry>) -> List<&2, U32>:
+  match items:
+    case Nil{}:
+      []
+    case Controls.QueueEntry{_, original, _} <> rest:
+      original <> entry_indices(rest)
+
+def entries_mode(items: List<&2, Controls.QueueEntry>, expected: Bool) -> Bool:
+  match items:
+    case Nil{}:
+      True{}
+    case Controls.QueueEntry{_, _, True{}} <> rest:
+      match expected:
+        case True{}:
+          entries_mode(rest, expected)
+        case False{}:
+          False{}
+    case Controls.QueueEntry{_, _, False{}} <> rest:
+      match expected:
+        case True{}:
+          False{}
+        case False{}:
+          entries_mode(rest, expected)
+
+def verify_shuffle_state(+queue: Controls.Queue) -> IO(Unit):
+  match queue:
+    case Controls.Queue{+items, current}:
+      do IO<Unit>:
+        same_nat(current, 1n)
+        expect(entries_mode(items, True{}), "Shuffle did not mark the queue as shuffled.")
+        expect(identity_order(List.sort(U32, U32.is_le, entry_indices(items))), "Shuffle changed, duplicated, or lost queue indices.")
+        check_current_track(Controls.queue_current(queue))
+    case _:
+      IO.die(Unit, 1, "Shuffle did not enter the enabled state.")
+
+def verify_unshuffled_state(queue: Controls.Queue) -> IO(Unit):
+  match queue:
+    case Controls.Queue{+items, current}:
+      do IO<Unit>:
+        same_nat(current, 1n)
+        expect(entries_mode(items, False{}), "Shuffle did not clear the queue's shuffled state.")
+        expect(identity_order(entry_indices(items)), "Disabling Shuffle did not restore the original pending order.")
+    case _:
+      IO.die(Unit, 1, "Shuffle did not enter the disabled state.")
+
+def verify_shuffle() -> IO(Unit):
+  do IO<Unit>:
+    +queue : Controls.Queue = Controls.capture([
+      Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "", None{}, None{}, None{}}},
+      Catalog.Song{Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Two", "", None{}, None{}, None{}}},
+      Catalog.Song{Music.Track{Music.TrackId{"12345678901"}, "Three", "", None{}, None{}, None{}}},
+      Catalog.Song{Music.Track{Music.TrackId{"23456789012"}, "Four", "", None{}, None{}, None{}}},
+      Catalog.Song{Music.Track{Music.TrackId{"34567890123"}, "Five", "", None{}, None{}, None{}}}], 1n)
+    +shuffled : Controls.Queue = Controls.toggle_shuffle(queue, 123456)
+    verify_shuffle_state(shuffled)
+    verify_unshuffled_state(Controls.toggle_shuffle(shuffled, 654321))
+
+def verify_shuffle_edges() -> IO(Unit):
+  do IO<Unit>:
+    +empty : Controls.Queue = Controls.Queue{[], 0n}
+    +empty_shuffled : Controls.Queue = Controls.toggle_shuffle(empty, 17)
+    expect(Bool.not(Controls.queue_shuffled(empty_shuffled)), "An empty queue must not enable Shuffle.")
+    +single : Controls.Queue = Controls.capture([Catalog.Song{Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Only", "", None{}, None{}, None{}}}], 0n)
+    +single_shuffled : Controls.Queue = Controls.toggle_shuffle(single, 23)
+    expect(Controls.queue_shuffled(single_shuffled), "A single-track queue should retain the Shuffle state.")
+    check_current_track(Controls.queue_current(single_shuffled))
+    +single_restored : Controls.Queue = Controls.toggle_shuffle(single_shuffled, 29)
+    expect(Bool.not(Controls.queue_shuffled(single_restored)), "A single-track queue should disable Shuffle cleanly.")
+    check_current_track(Controls.queue_current(single_restored))
+
 def main() -> IO(Unit):
   do IO<Unit>:
     verify_volume()
@@ -109,4 +193,6 @@ def main() -> IO(Unit):
     verify_elapsed()
     verify_neighbours()
     verify_capture()
+    verify_shuffle()
+    verify_shuffle_edges()
     IO.print("Playback control tests passed.")

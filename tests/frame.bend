@@ -7,6 +7,7 @@ import ../src/layout.bend as Layout
 import ../src/terminal.bend as Terminal
 import ../src/selection.bend as Selection
 import ../src/tui_view.bend as View
+import ../src/presentation/tui/view_model.bend as ViewModel
 
 def expect(ok: Bool, label: String) -> IO(Unit):
   match ok:
@@ -33,7 +34,7 @@ def main() -> IO(Unit):
     expect(String.eq(Frame.paint(Some{previous}, Frame.Painted{Layout.viewport(1n, 1n), ["A"]}), Terminal.csi("2J") ++ Frame.position(1n) ++ "A"), "Resize reused stale frame contents.")
     expect(Nat.is_eq(Selection.clamp(3n, 99n), 2n), "Selection escaped the last row.")
     expect(Nat.is_eq(Selection.offset(3n, 1n, 4n), 1n), "Moving up did not recover the first visible item.")
-    +header : View.Header = View.Header{True{}, False{}, None{}, ""}
+    +header : ViewModel.Header = ViewModel.Header{True{}, False{}, None{}, ""}
     +black : String = Terminal.bg_index(0)
     +half : String = View.dim_background(Some{Color.RGB{2, 4, 6}}, Some{Color.RGB{32, 64, 96}})
     expect(String.eq(Artwork.placeholder(True{}, 5n, half), Terminal.bg_rgb(Color.RGB{17, 34, 51}) ++ Terminal.csi("90m") ++ "  ◎  " ++ Terminal.csi("0m")), "Cover placeholder did not use the shared blend and a visible centered icon.")
@@ -42,7 +43,7 @@ def main() -> IO(Unit):
     expect(String.contains(bar, Terminal.bg_rgb(Color.RGB{17, 34, 51}) ++ "  " ++ Terminal.csi("90m") ++ "⌕ search..." ++ String.repeat(" ", 22n) ++ Terminal.csi("39m") ++ black), "Centered placeholder lost its blended background, grey text, padding, or return to black.")
     expect(String.ends_with(bar, String.repeat(" ", 27n) ++ "Ready 界 " ++ Terminal.csi("0m")), "Top bar message was not right aligned or styling leaked past the row.")
     expect(String.eq(View.row_style(False{}, False{}), black ++ Terminal.csi("37m")), "Unselected rows did not use ANSI black.")
-    +compact : String = View.top_row(28n, View.Header{False{}, True{}, Some{"привет интерфейс"}, ""}, "Hidden", View.dim_background(None{}, None{}))
+    +compact : String = View.top_row(28n, ViewModel.Header{False{}, True{}, Some{"привет интерфейс"}, ""}, "Hidden", View.dim_background(None{}, None{}))
     expect(String.starts_with(compact, black ++ " ≡ playtone" ++ Terminal.csi("90m") ++ "≪" ++ Terminal.csi("39m") ++ " ≫  " ++ black), "Compact history arrows lost their margin beside the search field.")
     expect(String.ends_with(compact, black ++ "  " ++ Terminal.csi("90m") ++ "⌕ " ++ Terminal.csi("37m") ++ "рфейс_  " ++ Terminal.csi("39m") ++ black ++ Terminal.csi("0m")), "Compact search lost its right alignment, padding, or visible cursor.")
     expect(Bool.not(String.contains(compact, "Hidden")) && String.eq(View.message_overflow(View.top_columns(28n), "Hidden"), "Hidden"), "Compact notice did not move out of the header.")

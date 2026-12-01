@@ -5,6 +5,7 @@ import ./library_menu.bend as Menu
 import ./mouse.bend as Mouse
 import ./result_rows.bend as Rows
 import ./tui_view.bend as View
+import ./presentation/tui/view_model.bend as ViewModel
 
 def result_index(lane: Rows.Lane) -> Nat:
   match lane:
@@ -48,9 +49,9 @@ def row_regions(compact_menu: Bool, spills: Bool, +left: Nat, +center: Nat, +top
     case False{} _:
       List.append(&2, Mouse.Region, menu_regions(content, 0n, Nat.sub(content, 1n), 1n+top, left, menu), result_regions(lanes, items, 1n+left, 2n+top, center))
 
-def regions(layout: Layout.Frame, view: View.View, status: String) -> List<&2, Mouse.Region>:
+def regions(layout: Layout.Frame, view: ViewModel.View, status: String) -> List<&2, Mouse.Region>:
   match layout view:
-    case Layout.Frame{+width, _, Layout.Columns{+left, center, _}, Layout.Rows{top, +content, _}} View.View{header, _, +items, _, first, notice, _, +menu, _}:
+    case Layout.Frame{+width, _, Layout.Columns{+left, center, _}, Layout.Rows{top, +content, _}} ViewModel.View{header, _, +items, _, first, notice, _, +menu, _}:
       spills = Bool.not(String.is_empty(View.message_overflow(View.top_columns(width), View.message_for(menu, notice, status))))
       List.append(&2, Mouse.Region, View.header_regions(width, header),
         row_regions(View.narrow_menu(left, menu), spills, left, center, top, content, menu, Rows.visible(items, first, Nat.sub(content, 1n)), items))

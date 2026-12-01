@@ -4,6 +4,8 @@ import ../src/controls.bend as Controls
 import ../src/library.bend as Library
 import ../src/playback.bend as Playback
 import ../src/tui.bend as Tui
+import ../src/application/playback_coordinator.bend as TuiPlayback
+import ../src/presentation/tui/view_model.bend as TuiView
 import ../src/frame.bend as Frame
 import ../src/layout.bend as Layout
 import ../src/mouse.bend as Mouse
@@ -148,6 +150,11 @@ def verify_click_window(rank: +Sigma<Bool, _ => Mouse.State>) -> IO(Unit):
     assert_not_double(Mouse.rank_click(state, Mouse.ResultRow{0n}, 352n), "Expired click activated the item.")
     verify_second_click(Mouse.rank_click(state, Mouse.ResultRow{0n}, 351n))
 
+def shuffle_hit(regions: List<&2, Mouse.Region>, span: Mouse.Span) -> Bool:
+  match span:
+    case Mouse.Span{column, row, _}:
+      Mouse.is_target(Mouse.hit(regions, Mouse.Point{column, row}), Mouse.Shuffle{})
+
 def verify_mouse() -> IO(Unit):
   do IO<Unit>:
     +bar : Panel.Bar = fixture()
@@ -170,7 +177,7 @@ def verify_mouse() -> IO(Unit):
     expect(String.is_empty(Frame.paint(Some{idle}, Frame.Painted{size, Panel.render(geo, bar, seek_hover, regions, 0n, False{}, background)})), "Hover changed the seek slider line.")
     expect(String.is_empty(Frame.paint(Some{idle}, Frame.Painted{size, Panel.render(geo, bar, volume_hover, regions, 0n, False{}, background)})), "Hover changed the volume slider line.")
     expect(Mouse.same_shape(Mouse.pointer(seek_hover, regions), Mouse.Hand{}) && Mouse.same_shape(Mouse.pointer(volume_hover, regions), Mouse.Hand{}), "Slider hover did not request the pointer shape.")
-    expect(Bool.not(Maybe.is_some(&2, Mouse.Region, Mouse.hit(regions, Mouse.Point{92n, 32n}))), "Shuffle placeholder was clickable.")
+    expect(shuffle_hit(regions, Panel.shuffle_span(geo)), "Shuffle control was not clickable.")
     expect(Bool.not(Maybe.is_some(&2, Mouse.Region, Mouse.hit(regions, Mouse.Point{94n, 32n}))), "Repeat placeholder was clickable.")
     +pressed : Mouse.Response = Mouse.route(Mouse.PointerDown{Mouse.Point{17n, 34n}}, Mouse.init(), regions)
     expect(preview_start(pressed), "Seek press did not start a preview at the first slider cell.")
@@ -187,9 +194,9 @@ def verify_mouse() -> IO(Unit):
 def verify_stopped_cover() -> IO(Unit):
   do IO<Unit>:
     +track : Music.Track = Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "На закате", "Author", None{}, None{}, None{}}
-    +stopped : Tui.Sound = Tui.Sound{Playback.State{8n, Playback.Idle{}}, None{}, Tui.TrackView{Some{track}, 0, 12000, None{}, None{}, ""}, Controls.Queue{[track], 0n}, None{}, Playback.Settings{False{}, 75}, 75}
-    expect(Bool.not(Maybe.is_some(&2, Music.TrackId, Tui.active_track(stopped))), "Stopped track still showed as playing in results.")
-    +bar : Panel.Bar = Tui.sound_bar(stopped, Library.empty())
+    +stopped : TuiPlayback.Sound = TuiPlayback.Sound{Playback.State{8n, Playback.Idle{}}, None{}, TuiPlayback.TrackView{Some{track}, 0, 12000, None{}, None{}, ""}, Controls.Queue{[Controls.QueueEntry{track, 0, False{}}], 0n}, None{}, TuiPlayback.SoundPrefs{Playback.Settings{False{}, 75}, 75}, None{}}
+    expect(Bool.not(Maybe.is_some(&2, Music.TrackId, TuiView.active_track(stopped))), "Stopped track still showed as playing in results.")
+    +bar : Panel.Bar = TuiView.sound_bar(stopped, Library.empty())
     expect(has_cover(Panel.cover_box(Panel.geometry(Layout.frame(Layout.viewport(106n, 35n)), bar), bar)), "Stopped track kept its title but lost its cover.")
 
 def shows_pending(bar: Panel.Bar) -> Bool:
@@ -202,19 +209,22 @@ def shows_pending(bar: Panel.Bar) -> Bool:
 def verify_pending(bar: Panel.Bar) -> IO(Unit):
   match bar:
     case Panel.Bar{Some{+track}, _, _, _, _, total, _, _}:
-      +queue : Controls.Queue = Controls.Queue{[track], 0n}
-      pending : Maybe<&2, Tui.PlayRequest> = Some{Tui.PlayRequest{track, queue, 42000, False{}, None{}}}
-      current : Tui.TrackView = Tui.TrackView{Some{track}, 12000, 0, total, None{}, ""}
-      +sound : Tui.Sound = Tui.Sound{Playback.State{8n, Playback.Idle{}}, None{}, current, queue, pending, Playback.Settings{False{}, 75}, 75}
+      +queue : Controls.Queue = Controls.Queue{[Controls.QueueEntry{track, 0, False{}}], 0n}
+      pending : Maybe<&2, TuiPlayback.PlayRequest> = Some{TuiPlayback.PlayRequest{track, queue, 42000, False{}, None{}}}
+      current : TuiPlayback.TrackView = TuiPlayback.TrackView{Some{track}, 12000, 0, total, None{}, ""}
+      +sound : TuiPlayback.Sound = TuiPlayback.Sound{Playback.State{8n, Playback.Idle{}}, None{}, current, queue, pending, TuiPlayback.SoundPrefs{Playback.Settings{False{}, 75}, 75}, None{}}
       do IO<Unit>:
-        expect(shows_pending(Tui.sound_bar(sound, Library.empty())) && String.is_empty(Tui.sound_notice(sound)), "Pending seek reverted to the old playhead or showed a routine notice.")
-        expect(Maybe.is_some(&2, Music.TrackId, Tui.active_track(sound)), "Pending seek lost its active track marker.")
+        expect(shows_pending(TuiView.sound_bar(sound, Library.empty())) && String.is_empty(TuiView.sound_notice(sound)), "Pending seek reverted to the old playhead or showed a routine notice.")
+        expect(Maybe.is_some(&2, Music.TrackId, TuiView.active_track(sound)), "Pending seek lost its active track marker.")
     case _:
       IO.die(Unit, 1, "Pending seek fixture has no track.")
 
 def main() -> IO(Unit):
   do IO<Unit>:
     expect(width_sweep(485n, 28n), "Five player rows did not tile a supported viewport.")
+    expect(Panel.face_shuffled(Panel.ShowPauseShuffle{}), "Shuffle-enabled playback face was not recognized.")
+    expect(Bool.not(Panel.face_shuffled(Panel.ShowPause{})), "Normal playback face was marked as shuffled.")
+    expect(String.eq(Panel.play_icon(Panel.ShowPauseShuffle{}, 0n), "⏸"), "Shuffle-enabled playback face changed the play icon.")
     +green : String = Terminal.csi("32m")
     +black : String = Terminal.csi("30m")
     +reset : String = Terminal.csi("39m")

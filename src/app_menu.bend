@@ -1,5 +1,6 @@
 import Base
 import ./frame.bend as Frame
+import ./track_group.bend as Groups
 import ./mouse.bend as Mouse
 import ./terminal.bend as Terminal
 import ./ytmusic.bend as Music
@@ -16,6 +17,7 @@ type ContextCommand is Data:
   ToggleFavoriteArtist{id: String, name: String}
   AddTrackToPlaylist{track: Music.Track, id: U32}
   RemoveTrackFromPlaylist{track: Music.Track, id: U32}
+  Recommendation{mode: Nat, group: Groups.TrackGroup, artist_id: String, title: String}
 
 type ContextItem is Data:
   ContextItem{label: String, command: ContextCommand}

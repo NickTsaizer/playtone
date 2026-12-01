@@ -1,5 +1,6 @@
 import Base
 import ./artwork.bend as Art
+import ./catalog.bend as Catalog
 import ./graphics.bend as Graphics
 
 type Job is Data:
@@ -41,26 +42,26 @@ def Surfaces() -> Data:
 type State is Data:
   # Store the detail and player surfaces in this order. The list keeps both out
   # of the terminal loop's argument registers on Bend 2.0.40.
-  State{probe: Art.Probe, surfaces: Surfaces(), id: U32, bus: Chan(Maybe<&2, String>)}
+  State{family: Catalog.AddressFamily, probe: Art.Probe, surfaces: Surfaces(), id: U32, bus: Chan(Maybe<&2, String>)}
 
 type Update is Data:
   Update{state: State, detail_visible: Bool, player_visible: Bool, before: String, after: String}
 
-def open() -> IO(State):
+def open(family: Catalog.AddressFamily) -> IO(State):
   do IO<State>:
     now : Nat <- IO.now()
     bus : Chan(Maybe<&2, String>) <- Chan.new(Maybe<&2, String>, 1)
     id : U32 = (1000 + (U32.from_nat(now) % 4000000000) : U32)
-    return State{Art.Probe{False{}, False{}, 16, None{}}, [], id, bus}
+    return State{family, Art.Probe{False{}, False{}, 16, None{}}, [], id, bus}
 
 def observe(state: State, reply: Graphics.Reply) -> State:
   match state:
-    case State{probe, surfaces, id, bus}:
-      State{Art.record(probe, reply), surfaces, id, bus}
+    case State{family, probe, surfaces, id, bus}:
+      State{family, Art.record(probe, reply), surfaces, id, bus}
 
 def sixel_only(state: State) -> Bool:
   match state:
-    case State{Art.Probe{False{}, True{}, _, _}, _, _, _}:
+    case State{_, Art.Probe{False{}, True{}, _, _}, _, _, _}:
       True{}
     case _:
       False{}
@@ -83,7 +84,7 @@ def clear_placements(surfaces: Surfaces()) -> Surfaces():
 
 def close(state: State) -> IO(String):
   match state:
-    case State{_, surfaces, _, bus}:
+    case State{_, _, surfaces, _, bus}:
       do IO<String>:
         Chan.close(Maybe<&2, String>, bus)
         return erase_placements(surfaces, False{})

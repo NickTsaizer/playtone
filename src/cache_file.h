@@ -233,14 +233,15 @@ static int pt_publish_cover(int dir, const char *id, const char *name, const Cov
 
 // Both the renderer and WAV writer use the same original bytes. A concurrent
 // publisher may win, in which case both callers use the published image.
-static AVFrame *pt_catalog_cover(int dir, const char *id, const char *url, CoverBuffer *output, int *error) {
+static AVFrame *pt_catalog_cover(int dir, const char *id, const char *url, CoverBuffer *output, int *error, const atomic_bool *cancel) {
+  if (cover_cancelled(cancel)) return NULL;
   char name[32];
   pt_art_name(name, id, ".art");
   AVFrame *frame = pt_open_cover(dir, name, output);
   if (frame || !*url) return frame;
 
   CoverBuffer fresh = {.limit = COVER_DOWNLOAD_MAX};
-  if (cover_fetch(url, &fresh, id)) {
+  if (cover_fetch(url, &fresh, id, cancel)) {
     frame = cover_decode(&fresh);
     if (!frame) cover_problem(id, "Downloaded image is invalid or unsupported.");
   }

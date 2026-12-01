@@ -11,6 +11,9 @@ type Face is Data:
   ShowPlay{}
   ShowPause{}
   ShowLoading{}
+  ShowPlayShuffle{}
+  ShowPauseShuffle{}
+  ShowLoadingShuffle{}
 
 type Bar is Data:
   Bar{track: Maybe<&2, Music.Track>, generation: Nat, liked: Bool, seekable: Bool, elapsed: U32, total: Maybe<&2, U32>, volume: U32, face: Face}
@@ -40,6 +43,23 @@ def play_icon(face: Face, now: Nat) -> String:
       "⏸"
     case ShowLoading{}:
       spinner(Nat.mod(Nat.div(now, 125n), 4n))
+    case ShowLoadingShuffle{}:
+      spinner(Nat.mod(Nat.div(now, 125n), 4n))
+    case ShowPlayShuffle{}:
+      "▶"
+    case ShowPauseShuffle{}:
+      "⏸"
+
+def face_shuffled(face: Face) -> Bool:
+  match face:
+    case ShowPlayShuffle{}:
+      True{}
+    case ShowPauseShuffle{}:
+      True{}
+    case ShowLoadingShuffle{}:
+      True{}
+    case _:
+      False{}
 
 def play_width() -> Nat:
   3n
@@ -82,6 +102,11 @@ def geometry(layout: Layout.Frame, bar: Bar) -> Geometry:
       Geometry{width, cover, Mouse.Span{2n+cover, controls, 1n}, Mouse.Span{prev, controls, prev_width}, Mouse.Span{play, controls, play_width},
         Mouse.Span{next, controls, next_width}, Mouse.Span{volume, controls, volume_width}, Mouse.Span{Nat.add(Nat.add(clock, 3n), cover), Nat.sub(height, 1n), seek_width}, clock}
 
+def shuffle_span(geo: Geometry) -> Mouse.Span:
+  match geo:
+    case Geometry{_, _, _, _, _, _, Mouse.Span{volume, row, _}, _, _}:
+      Mouse.Span{Nat.sub(volume, Frame.width(options() ++ volume_icon())), row, Frame.width("⇄")}
+
 def cover_slot(geo: Geometry) -> Artwork.Slot:
   match geo:
     case Geometry{_, cols, Mouse.Span{_, controls, _}, _, _, _, _, _, _}:
@@ -92,11 +117,11 @@ def cover_box(geo: Geometry, bar: Bar) -> Artwork.Box:
     case Bar{track, _, _, _, _, _, _, _}:
       Artwork.song_box(cover_slot(geo), track, True{})
 
-def regions_for(usable: Bool, allowed: Bool, geo: Geometry, bar: Bar) -> List<&2, Mouse.Region>:
+def regions_for(usable: Bool, allowed: Bool, +geo: Geometry, bar: Bar) -> List<&2, Mouse.Region>:
   match usable allowed geo bar:
     case True{} True{} Geometry{_, _, like, previous, toggle, next, volume, seek, _} Bar{+track, +generation, _, seekable, _, _, _, _}:
       transport : List<&2, Mouse.Region> = [Mouse.Region{Mouse.Like{generation}, like, Mouse.Button{}}, Mouse.Region{Mouse.Previous{}, previous, Mouse.Button{}},
-        Mouse.Region{Mouse.Toggle{}, toggle, Mouse.Button{}}, Mouse.Region{Mouse.Next{}, next, Mouse.Button{}}]
+        Mouse.Region{Mouse.Toggle{}, toggle, Mouse.Button{}}, Mouse.Region{Mouse.Next{}, next, Mouse.Button{}}, Mouse.Region{Mouse.Shuffle{}, shuffle_span(geo), Mouse.Button{}}]
       sliders : List<&2, Mouse.Region> = Mouse.Region{Mouse.Volume{}, volume, Mouse.Slider{}} <> Bool.pick(List<&2, Mouse.Region>, seekable, [Mouse.Region{Mouse.Seek{generation}, seek, Mouse.Slider{}}], [])
       List.append(&2, Mouse.Region, Bool.pick(List<&2, Mouse.Region>, Maybe.is_some(&2, Music.Track, track), transport, []), sliders)
     case _ _ _ _:
@@ -170,7 +195,7 @@ def playback_button(width: Nat, face: Face, hovered: Bool, now: Nat) -> String:
 def controls(geo: Geometry, bar: Bar, +hover: Maybe<&2, Mouse.Region>, now: Nat) -> String:
   match geo bar:
     case Geometry{_, cover, _, Mouse.Span{prev, _, pw}, Mouse.Span{_, _, tw}, Mouse.Span{next, _, +nw}, Mouse.Span{vol, _, vw}, _, _}
-         Bar{track, generation, liked, _, _, _, level, face}:
+         Bar{track, generation, liked, _, _, _, level, +face}:
       match track:
         case None{}:
           +prefix = Nat.sub(Nat.sub(vol, cover), 3n)
@@ -180,7 +205,7 @@ def controls(geo: Geometry, bar: Bar, +hover: Maybe<&2, Mouse.Region>, now: Nat)
           +space = String.repeat(" ", transport_gap())
           " " ++ favorite(Mouse.is_target(hover, Mouse.Like{generation}), liked) ++ "◎ " ++ metadata(Nat.sub(prev, 6n+cover), track) ++ " " ++
             button(hover, Mouse.Previous{}, pw, previous_icon()) ++ space ++ playback_button(tw, face, Mouse.is_target(hover, Mouse.Toggle{}), now) ++ space ++
-            button(hover, Mouse.Next{}, nw, next_icon()) ++ String.repeat(" ", gap) ++ tint(Terminal.csi("90m"), options()) ++ volume_icon() ++
+            button(hover, Mouse.Next{}, nw, next_icon()) ++ String.repeat(" ", gap) ++ Bool.pick(String, face_shuffled(face), Terminal.csi("32m") ++ "⇄" ++ Terminal.csi("39m") ++ " ↻ ", tint(Terminal.csi("90m"), options())) ++ volume_icon() ++
             slider(vw, level, Some{Controls.volume_max()}) ++ " "
 
 def timeline(geo: Geometry, bar: Bar, mouse: Mouse.State) -> String:

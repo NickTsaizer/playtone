@@ -48,14 +48,14 @@ def empty_content(page: History.Page) -> IO(Unit):
     case _:
       IO.die(Unit, 1, "Empty results were not retained as a distinct loaded page.")
 
-def staged(result: Maybe<&2, +Sigma<Catalog.Continuation, _ => History.Trail>>) -> IO(History.Trail):
+def staged(result: Maybe<&2, History.Staged>) -> IO(History.Trail):
   match result:
-    case Some{(Catalog.Continuation{"next"}, trail)}:
+    case Some{History.Staged{History.MoreRequest{Some{Catalog.Continuation{"next"}}, _, _, _}, trail}}:
       IO.pure(History.Trail, trail)
     case _:
       IO.die(History.Trail, 1, "Expected the saved continuation to be requested.")
 
-def no_request(result: Maybe<&2, +Sigma<Catalog.Continuation, _ => History.Trail>>, message: String) -> IO(Unit):
+def no_request(result: Maybe<&2, History.Staged>, message: String) -> IO(Unit):
   match result:
     case None{}:
       IO.pure(Unit, Unit{})
@@ -89,7 +89,7 @@ def paging(+row: Catalog.Entry) -> IO(Unit):
   do IO<Unit>:
     +rows : List<&2, Catalog.Entry> = List.replicate(Catalog.Entry, 6n, row)
     +next : Maybe<&2, Catalog.Continuation> = Some{Catalog.Continuation{"next"}}
-    +trail : History.Trail = History.push(History.initial(), History.Page{History.BrowsePage{"Playlist"}, History.found(Catalog.PlaylistRows{rows, next, ""})})
+    +trail : History.Trail = History.push(History.initial(), History.Page{History.BrowsePage{"Playlist"}, History.found(Catalog.PlaylistRows{rows, next, "", [], []})})
     no_request(History.request_more(trail, 1n, 1n, True{}), "Playlist requested more before approaching its end.")
     +scrolled : History.Trail = History.position(trail, Library.empty(), History.ScrollList{True{}}, 1n)
     +pending : History.Trail <- staged(History.request_more(scrolled, 1n, 1n, True{}))
@@ -100,7 +100,7 @@ def paging(+row: Catalog.Entry) -> IO(Unit):
     retry : History.Trail <- staged(History.request_more(failed, 2n, 1n, True{}))
     +away : History.Trail = History.back(retry)
     +new : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"PLNEXT00001"}, "Next", "Artist", None{}, None{}, None{}}}
-    +answer : Catalog.Search = Catalog.PlaylistRows{[new], next, ""}
+    +answer : Catalog.Search = Catalog.PlaylistRows{[new], next, "", [], []}
     still_pending : History.Trail = History.resolve(away, 1n, answer)
     appended(History.resolve(still_pending, 2n, answer))
 
@@ -161,6 +161,44 @@ def mixed(+song: Catalog.Entry) -> IO(Unit):
     again : History.Trail = History.position(History.forward(History.back(bottom)), db, History.SelectRow{Keys.PageUp{}}, 3n)
     mixed_cursor(History.current(again), 2n, 4n)
 
+def staged_radio(result: Maybe<&2, History.Staged>) -> IO(History.Trail):
+  match result:
+    case Some{History.Staged{History.MoreRequest{None{}, _, _, _}, trail}}:
+      IO.pure(History.Trail, trail)
+    case _:
+      IO.die(History.Trail, 1, "Expected active radio sources to request another page.")
+
+def radio_last_row(row: Maybe<&2, Catalog.Entry>) -> IO(Unit):
+  match row:
+    case Some{Catalog.Song{Music.Track{Music.TrackId{"RADIOREC0003"}, _, _, _, _, _}}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Radio continuation did not exclude seen IDs or append the new recommendation.")
+
+def radio_result(page: History.Page) -> IO(Unit):
+  match page:
+    case History.Page{_, History.Found{+items, 0n, 0n, _, History.Exhausted{}}}:
+      do IO<Unit>:
+        same_offset(Nat.is_eq(List.length(&2, Catalog.Entry, items), 3n))
+        radio_last_row(List.last(&2, Catalog.Entry, items))
+    case _:
+      IO.die(Unit, 1, "Radio continuation did not finish after every source was exhausted.")
+
+def radio_paging() -> IO(Unit):
+  do IO<Unit>:
+    +seed : Music.Track = Music.Track{Music.TrackId{"RADIOSEED0001"}, "Seed", "Seed Artist", None{}, None{}, None{}}
+    +one : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"RADIOREC0001"}, "One", "Artist", None{}, None{}, None{}}}
+    +two : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"RADIOREC0002"}, "Two", "Artist", None{}, None{}, None{}}}
+    +three : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"RADIOREC0003"}, "Three", "Artist", None{}, None{}, None{}}}
+    +source : Catalog.RadioSource = Catalog.RadioSource{Library.track_id(seed), Some{Catalog.Continuation{"radio-next"}}, []}
+    +blocked : List<&2, Music.TrackId> = [Library.track_id(seed)]
+    +initial : Catalog.Search = Catalog.PlaylistRows{[Catalog.Song{seed}, one, two], None{}, "", [source], blocked}
+    +trail : History.Trail = History.push(History.initial(), History.Page{History.BrowsePage{"Track Radio"}, History.found(initial)})
+    +pending : History.Trail <- staged_radio(History.request_more(trail, 1n, 2n, True{}))
+    +finished_source : Catalog.RadioSource = Catalog.RadioSource{Library.track_id(seed), None{}, ["radio-next"]}
+    +next_page : Catalog.Search = Catalog.PlaylistRows{[two, three], None{}, "", [finished_source], blocked}
+    radio_result(History.current(History.resolve(pending, 1n, next_page)))
+
 def main() -> IO(Unit):
   do IO<Unit>:
     +row : Catalog.Entry = Catalog.Song{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Title", "Artist", None{}, None{}, None{}}}
@@ -181,6 +219,7 @@ def main() -> IO(Unit):
     failure_content(History.current(History.resolve(pending, 1n, Catalog.SearchFailed{"offline"})))
     empty_content(History.current(History.resolve(pending, 1n, Catalog.Rows{[]})))
     paging(row)
+    radio_paging()
     category_layout(row)
     mixed(row)
     IO.print("History contract tests passed.")

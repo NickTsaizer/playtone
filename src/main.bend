@@ -376,11 +376,11 @@ def search_lines(result: Catalog.Search) -> String:
     case Catalog.SearchFailed{message}:
       "Search: " ++ Text.sanitize(message) ++ "\n"
     case Catalog.RowsOverIpv4{tracks}:
-      "Search: IPv6 connection failed; retried over IPv4.\n" ++ songs_text(tracks)
+      "Search: IPv4 fallback used.\n" ++ songs_text(tracks)
     case Catalog.Rows{tracks}:
       songs_text(tracks)
-    case Catalog.PlaylistRows{_, _, _}:
-      "Search: unexpected playlist response.\n"
+    case _:
+      "Search: unexpected catalog response.\n"
 
 def run_search(query: String, generation: Nat, family: Catalog.AddressFamily, bus: Chan(Inbox)) -> IO(Unit):
   do IO<Unit>:

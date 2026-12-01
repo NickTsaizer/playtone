@@ -8,9 +8,9 @@ import ./selection.bend as Selection
 
 type Paging is Data:
   Exhausted{}
-  More{next: Catalog.Continuation, seen: List<&2, String>, fill: Bool}
-  Fetching{next: Catalog.Continuation, seen: List<&2, String>, ticket: Nat}
-  PageFailed{next: Catalog.Continuation, seen: List<&2, String>, cause: String}
+  More{next: Catalog.Continuation, seen: List<&2, String>, fill: Bool, sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, radio_seen: List<&2, Music.TrackId>}
+  Fetching{next: Catalog.Continuation, seen: List<&2, String>, ticket: Nat, sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, radio_seen: List<&2, Music.TrackId>}
+  PageFailed{next: Catalog.Continuation, seen: List<&2, String>, cause: String, sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, radio_seen: List<&2, Music.TrackId>}
 
 type Content is Data:
   Welcome{}
@@ -31,6 +31,12 @@ type Page is Data:
 
 type Trail is Data:
   Trail{past: List<&2, Page>, active: Page, future: List<&2, Page>}
+
+type MoreRequest is Data:
+  MoreRequest{next: Maybe<&2, Catalog.Continuation>, sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, radio_seen: List<&2, Music.TrackId>}
+
+type Staged is Data:
+  Staged{request: MoreRequest, trail: Trail}
 
 def initial() -> Trail:
   Trail{[], Page{StartPage{}, Welcome{}}, []}
@@ -64,7 +70,55 @@ def available(next: Maybe<&2, Catalog.Continuation>, seen: List<&2, String>, fil
     case None{}:
       Exhausted{}
     case Some{token}:
-      More{token, seen, fill}
+      More{token, seen, fill, [], [], []}
+
+def has_track_id(items: List<&2, Music.TrackId>, +id: Music.TrackId) -> Bool:
+  match items:
+    case Nil{}:
+      False{}
+    case value <> rest:
+      Library.same_id(value, id) || has_track_id(rest, id)
+
+def entry_ids(items: List<&2, Catalog.Entry>) -> List<&2, Music.TrackId>:
+  match items:
+    case Nil{}:
+      []
+    case Catalog.Song{track} <> rest:
+      Library.track_id(track) <> entry_ids(rest)
+    case _ <> rest:
+      entry_ids(rest)
+
+def prepend_radio_song(skip: Bool, track: Music.Track, tail: List<&2, Catalog.Entry>) -> List<&2, Catalog.Entry>:
+  match skip:
+    case True{}:
+      tail
+    case False{}:
+      Catalog.Song{track} <> tail
+
+def filter_radio_entries(items: List<&2, Catalog.Entry>, +blocked: List<&2, Music.TrackId>, +seen: List<&2, Music.TrackId>) -> List<&2, Catalog.Entry>:
+  match items:
+    case Nil{}:
+      []
+    case Catalog.Song{+track} <> +rest:
+      +id = Library.track_id(track)
+      +skip = has_track_id(blocked, id) || has_track_id(seen, id)
+      +next_seen = Bool.pick(List<&2, Music.TrackId>, skip, seen, id <> seen)
+      +tail = filter_radio_entries(rest, blocked, next_seen)
+      prepend_radio_song(skip, track, tail)
+    case entry <> +rest:
+      entry <> filter_radio_entries(rest, blocked, seen)
+
+def bounded_seen(+ids: List<&2, Music.TrackId>) -> List<&2, Music.TrackId>:
+  List.drop(&2, Music.TrackId, ids, Nat.sub(List.length(&2, Music.TrackId, ids), Nat.min(512n, List.length(&2, Music.TrackId, ids))))
+
+def radio_has_next(sources: List<&2, Catalog.RadioSource>) -> Bool:
+  match sources:
+    case Nil{}:
+      False{}
+    case Catalog.RadioSource{_, Some{_}, _} <> _:
+      True{}
+    case _ <> rest:
+      radio_has_next(rest)
 
 def found(result: Catalog.Search) -> Content:
   match result:
@@ -72,8 +126,16 @@ def found(result: Catalog.Search) -> Content:
       Found{items, 0n, 0n, "", Exhausted{}}
     case Catalog.RowsOverIpv4{items}:
       Found{items, 0n, 0n, "Retried over IPv4.", Exhausted{}}
-    case Catalog.PlaylistRows{items, next, notice}:
-      Found{items, 0n, 0n, notice, available(next, [], True{})}
+    case Catalog.PlaylistRows{+items, +next, +notice, +sources, +blocked}:
+      match sources:
+        case Nil{}:
+          Found{items, 0n, 0n, notice, available(next, [], True{})}
+        case _:
+          +filtered = filter_radio_entries(items, blocked, [])
+          +radio_seen = bounded_seen(entry_ids(filtered))
+          Bool.pick(Content, radio_has_next(sources),
+            Found{filtered, 0n, 0n, notice, More{Catalog.Continuation{""}, [], True{}, sources, blocked, radio_seen}},
+            Found{filtered, 0n, 0n, notice, Exhausted{}})
     case Catalog.SearchFailed{cause}:
       Rejected{cause}
 
@@ -114,18 +176,42 @@ def append_rows(cycle: Bool, items: List<&2, Catalog.Entry>, index: Nat, first: 
 
 def append_reply(answer: Catalog.Search, +token: Catalog.Continuation, +seen: List<&2, String>, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String) -> Content:
   match answer token:
-    case Catalog.PlaylistRows{+more, +next, note} Catalog.Continuation{value}:
+    case Catalog.PlaylistRows{+more, +next, note, _, _} Catalog.Continuation{value}:
       +used : List<&2, String> = value <> seen
       append_rows(repeated(next, used), List.append(&2, Catalog.Entry, items, more), index, first, note, available(next, used, has_rows(more)))
     case Catalog.SearchFailed{cause} _:
-      Found{items, index, first, notice, PageFailed{token, seen, cause}}
+      Found{items, index, first, notice, PageFailed{token, seen, cause, [], [], []}}
     case _ _:
-      Found{items, index, first, notice, PageFailed{token, seen, "Unexpected playlist response."}}
+      Found{items, index, first, notice, PageFailed{token, seen, "Unexpected playlist response.", [], [], []}}
+
+def radio_reply_paging(+sources: List<&2, Catalog.RadioSource>, +blocked: List<&2, Music.TrackId>, +seen: List<&2, Music.TrackId>, +filtered: List<&2, Catalog.Entry>) -> Paging:
+  +updated_seen = bounded_seen(List.append(&2, Music.TrackId, seen, entry_ids(filtered)))
+  Bool.pick(Paging, radio_has_next(sources),
+    More{Catalog.Continuation{""}, [], True{}, sources, blocked, updated_seen},
+    Exhausted{})
+
+def append_radio_reply(answer: Catalog.Search, +sources: List<&2, Catalog.RadioSource>, +blocked: List<&2, Music.TrackId>, +seen: List<&2, Music.TrackId>, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String) -> Content:
+  match answer:
+    case Catalog.PlaylistRows{+more, _, note, +next_sources, _}:
+      +filtered = filter_radio_entries(more, blocked, seen)
+      +paging = radio_reply_paging(next_sources, blocked, seen, filtered)
+      append_rows(False{}, List.append(&2, Catalog.Entry, items, filtered), index, first, note, paging)
+    case Catalog.SearchFailed{cause}:
+      Found{items, index, first, notice, PageFailed{Catalog.Continuation{""}, [], cause, sources, blocked, seen}}
+    case _:
+      Found{items, index, first, notice, PageFailed{Catalog.Continuation{""}, [], "Unexpected radio response.", sources, blocked, seen}}
+
+def append_radio_or_playlist(is_radio: Bool, answer: Catalog.Search, token: Catalog.Continuation, seen: List<&2, String>, sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, radio_seen: List<&2, Music.TrackId>, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String) -> Content:
+  match is_radio:
+    case True{}:
+      append_radio_reply(answer, sources, blocked, radio_seen, items, index, first, notice)
+    case False{}:
+      append_reply(answer, token, seen, items, index, first, notice)
 
 def append_if(same: Bool, answer: Catalog.Search, +paging: Paging, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String) -> Content:
   match same paging:
-    case True{} Fetching{token, seen, _}:
-      append_reply(answer, token, seen, items, index, first, notice)
+    case True{} Fetching{token, seen, _, sources, blocked, radio_seen}:
+      append_radio_or_playlist(Nat.is_gt(List.length(&2, Catalog.RadioSource, sources), 0n), answer, token, seen, sources, blocked, radio_seen, items, index, first, notice)
     case _ _:
       Found{items, index, first, notice, paging}
 
@@ -133,8 +219,8 @@ def receive_page(page: Page, ticket: Nat, answer: Catalog.Search) -> Page:
   match page:
     case Page{query, Awaiting{+saved}}:
       Page{query, fill_if(Nat.is_eq(saved, ticket), saved, answer)}
-    case Page{query, Found{items, index, first, notice, Fetching{token, seen, +saved}}}:
-      Page{query, append_if(Nat.is_eq(saved, ticket), answer, Fetching{token, seen, saved}, items, index, first, notice)}
+    case Page{query, Found{items, index, first, notice, Fetching{token, seen, +saved, sources, blocked, radio_seen}}}:
+      Page{query, append_if(Nat.is_eq(saved, ticket), answer, Fetching{token, seen, saved, sources, blocked, radio_seen}, items, index, first, notice)}
     case other:
       other
 
@@ -241,32 +327,46 @@ def selected(page: Page) -> Maybe<&2, Catalog.Entry>:
 
 def page_notice(paging: Paging, notice: String) -> String:
   match paging:
-    case Fetching{_, _, _}:
+    case Fetching{_, _, _, Nil{}, _, _}:
       "Loading more tracks..."
-    case PageFailed{_, _, cause}:
+    case Fetching{_, _, _, _ <> _, _, _}:
+      "Loading more radio recommendations..."
+    case PageFailed{_, _, cause, Nil{}, _, _}:
       "Scroll down to retry: " ++ cause
+    case PageFailed{_, _, cause, _ <> _, _, _}:
+      "Scroll down to retry radio: " ++ cause
     case _:
       notice
 
-def wanted(paging: Paging, near_end: Bool, short: Bool) -> Maybe<&2, +Sigma<Catalog.Continuation, _ => List<&2, String>>>:
+def wanted(paging: Paging, near_end: Bool, short: Bool) -> Maybe<&2, MoreRequest>:
   match paging near_end short:
-    case More{token, seen, _} True{} _:
-      Some{(token, seen)}
-    case More{token, seen, True{}} _ True{}:
-      Some{(token, seen)}
-    case PageFailed{token, seen, _} True{} _:
-      Some{(token, seen)}
+    case More{token, seen, _, Nil{}, _, _} True{} _:
+      Some{MoreRequest{Some{token}, [], [], []}}
+    case More{token, seen, True{}, Nil{}, _, _} _ True{}:
+      Some{MoreRequest{Some{token}, [], [], []}}
+    case PageFailed{token, seen, _, Nil{}, _, _} True{} _:
+      Some{MoreRequest{Some{token}, [], [], []}}
+    case More{_, _, _, sources, blocked, radio_seen} True{} _:
+      Some{MoreRequest{None{}, sources, blocked, radio_seen}}
+    case More{_, _, True{}, sources, blocked, radio_seen} _ True{}:
+      Some{MoreRequest{None{}, sources, blocked, radio_seen}}
+    case PageFailed{_, _, _, sources, blocked, radio_seen} True{} _:
+      Some{MoreRequest{None{}, sources, blocked, radio_seen}}
     case _ _ _:
       None{}
 
-def stage_more(choice: Maybe<&2, +Sigma<Catalog.Continuation, _ => List<&2, String>>>, +ticket: Nat, context: Location, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String, past: List<&2, Page>, future: List<&2, Page>) -> Maybe<&2, +Sigma<Catalog.Continuation, _ => Trail>>:
+def stage_more(choice: Maybe<&2, MoreRequest>, +ticket: Nat, context: Location, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String, past: List<&2, Page>, future: List<&2, Page>) -> Maybe<&2, Staged>:
   match choice:
-    case Some{(+token, seen)}:
-      Some{(token, Trail{past, Page{context, Found{items, index, first, notice, Fetching{token, seen, ticket}}}, future})}
+    case Some{MoreRequest{Some{+token}, _, _, _}}:
+      +request : MoreRequest = MoreRequest{Some{token}, [], [], []}
+      Some{Staged{request, Trail{past, Page{context, Found{items, index, first, notice, Fetching{token, [], ticket, [], [], []}}}, future}}}
+    case Some{MoreRequest{None{}, +sources, +blocked, +radio_seen}}:
+      +request : MoreRequest = MoreRequest{None{}, sources, blocked, radio_seen}
+      Some{Staged{request, Trail{past, Page{context, Found{items, index, first, notice, Fetching{Catalog.Continuation{""}, [], ticket, sources, blocked, radio_seen}}}, future}}}
     case None{}:
       None{}
 
-def request_more(trail: Trail, ticket: Nat, +visible: Nat, toward_end: Bool) -> Maybe<&2, +Sigma<Catalog.Continuation, _ => Trail>>:
+def request_more(trail: Trail, ticket: Nat, +visible: Nat, toward_end: Bool) -> Maybe<&2, Staged>:
   match trail visible:
     case Trail{_, Page{_, Found{_, _, _, _, Exhausted{}}}, _} _:
       None{}

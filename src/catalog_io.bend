@@ -24,8 +24,7 @@ def full_search(+query: String, family: Catalog.AddressFamily) -> IO(Catalog.Sea
     result : Catalog.Search <- Catalog.full_if(Catalog.valid_query(query), query, family)
     logged("catalog search", result)
 
-def recover_cover(id: String, query: String) -> IO(String):
+def recover_cover(id: String, query: String, family: Catalog.AddressFamily) -> IO(String):
   do IO<String>:
-    family : Catalog.AddressFamily <- Catalog.probe_ipv6()
     found : Catalog.Search <- search(String.take(String.trim(query), Catalog.query_limit()), family)
     return Catalog.cover_result(found, id)

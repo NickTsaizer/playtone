@@ -441,7 +441,7 @@ static int pt_fill(PlaytoneCacheWork *work, int dir, const char *name) {
   if (!error) error = pt_decode_file(work, fd, &length);
   if (!error && !work->av_error && !atomic_load(&playtone_cache_quitting)) {
     CoverBuffer cover = {0};
-    AVFrame *validated = pt_catalog_cover(dir, work->id, work->cover_url, &cover, &cover_error);
+    AVFrame *validated = pt_catalog_cover(dir, work->id, work->cover_url, &cover, &cover_error, &playtone_cache_quitting);
     if (validated) {
       cover_size = (uint32_t)cover.size;
       error = pt_write_cover(fd, length, &cover);

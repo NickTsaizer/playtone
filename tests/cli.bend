@@ -102,27 +102,34 @@ def make_audio(path: String) -> IO(Unit):
     fixture_status(r)
 
 def local_audio(result: U32 & (String & String)) -> IO(Unit):
-  (code, (out, err)) = result
+  (code, (+out, err)) = result
   expect(U32.is_eq(code, 0) && String.is_empty(err) && String.eq(out, "Sound: loading local audio.\nSound: playing local audio.\nSound: finished.\n"), "Native decoder and sink did not complete local playback.")
 
 def invalid_track(result: U32 & (String & String)) -> IO(Unit):
-  (code, (out, err)) = result
+  (code, (+out, err)) = result
   expect(U32.is_eq(code, 2) && String.is_empty(out) && String.contains(err, "11-character"), "Invalid track ID was not rejected before launching playback.")
 
 def missing_audio(result: U32 & (String & String)) -> IO(Unit):
-  (code, (out, err)) = result
+  (code, (+out, err)) = result
   expect(U32.is_eq(code, 1) && String.eq(out, "Sound: loading local audio.\n") && String.contains(err, "FFmpeg could not open the audio:"), "Decoder failure was not reported before playing.")
 
 def run_search(fixtures: String, binary: String, query: String, ipv6: String) -> IO(U32 & (String & String)):
   IO.try(U32 & (String & String), Process.run("/usr/bin/env", [fixture_path(fixtures), "PLAYTONE_TEST_IPV6=" ++ ipv6, binary, "--search", query], "", 8192, 5000))
 
 def search_success(result: U32 & (String & String), expected: String) -> IO(Unit):
-  (code, (out, err)) = result
+  (code, (+out, err)) = result
   expect(U32.is_eq(code, 0) && String.is_empty(err) && String.eq(String.trim_end(out), expected), "Search result or IPv4 retry notice did not match.")
 
 def search_error(result: U32 & (String & String), expected: String) -> IO(Unit):
-  (code, (out, err)) = result
+  (code, (+out, err)) = result
   expect(U32.is_eq(code, 1) && String.is_empty(out) && String.eq(String.trim_end(err), expected), "Search did not preserve its transport failure (or retried when it should not).")
+
+def search_empty_ipv6_fallback(result: U32 & (String & String)) -> IO(Unit):
+  (code, (+out, err)) = result
+  do IO<Unit>:
+    expect(U32.is_eq(code, 0) && String.is_empty(err), "An empty IPv6 response was not retried successfully over IPv4.")
+    expect(String.contains(out, "Search: IPv4 fallback used."), "Empty IPv6 response did not expose the IPv4 fallback notice.")
+    expect(String.contains(out, "ABCDEFGHIJK  IPv4 Fallback Song / Fixture Artist"), "The tracks returned by IPv4 were not shown after the empty IPv6 response.")
 
 def http_attempts(pair: File & Result<&1, &1, U32 & String, String>, expected: Nat) -> IO(Unit):
   (file, result) = pair
@@ -141,21 +148,25 @@ def search_http(+fixtures: String, +binary: String) -> IO(Unit):
     search_error(busy, "Search: YouTube Music search failed (curl exit 22): curl: (22) The requested URL returned error: 503")
     busy_file : File <- IO.try(File, File.open(path, "r"))
     busy_lines : File & Result<&1, &1, U32 & String, String> <- File.read(busy_file, 8192)
-    http_attempts(busy_lines, 7n)
+    http_attempts(busy_lines, 6n)
     denied : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env", [fixture_path(fixtures), "PLAYTONE_TEST_IPV6=no", setting, binary, "--search", "http-denied"], "", 8192, 5000))
     search_error(denied, "Search: YouTube Music search failed (curl exit 22): curl: (22) The requested URL returned error: 403")
     file : File <- IO.try(File, File.open(path, "r"))
     lines : File & Result<&1, &1, U32 & String, String> <- File.read(file, 8192)
-    http_attempts(lines, 9n)
+    http_attempts(lines, 7n)
 
 def search_suite(+binaries: String, +binary: String) -> IO(Unit):
   do IO<Unit>:
     direct : U32 & (String & String) <- run_search(binaries, binary, "direct-ok", "yes")
-    search_success(direct, "Search: no songs found.")
+    search_success(direct, "Search: IPv4 fallback used.\nSearch: no songs found.")
+    empty_ipv6 : U32 & (String & String) <- run_search(binaries, binary, "empty-ipv6", "yes")
+    search_empty_ipv6_fallback(empty_ipv6)
     no_ipv6 : U32 & (String & String) <- run_search(binaries, binary, "direct-ipv4", "no")
     search_success(no_ipv6, "Search: no songs found.")
+    empty_probe : U32 & (String & String) <- run_search(binaries, binary, "direct-ipv4", "empty")
+    search_success(empty_probe, "Search: no songs found.")
     recovered : U32 & (String & String) <- run_search(binaries, binary, "retry-ok", "yes")
-    search_success(recovered, "Search: IPv6 connection failed; retried over IPv4.\nSearch: no songs found.")
+    search_success(recovered, "Search: IPv4 fallback used.\nSearch: no songs found.")
     +eof : String = "Search: YouTube Music search failed (curl exit 35): curl: (35) TLS connect error: unexpected eof while reading"
     failed : U32 & (String & String) <- run_search(binaries, binary, "retry-fails", "yes")
     search_error(failed, eof ++ "; IPv4 retry failed: YouTube Music search failed (curl exit 28): curl: (28) IPv4 connection timed out")

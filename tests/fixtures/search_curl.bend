@@ -10,34 +10,41 @@ def eof() -> IO(Unit):
 def succeed() -> IO(Unit):
   IO.print("{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[]}}}")
 
-def respond_ipv4(fails: Bool, closed: Bool, direct: Bool, retry: Bool, busy: Bool, denied: Bool) -> IO(Unit):
-  match fails closed direct retry busy denied:
-    case True{} _ _ _ _ _:
+def empty_catalog_response() -> IO(Unit):
+  IO.print("{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"itemSectionRenderer\":{\"contents\":[{\"messageRenderer\":{\"text\":{\"runs\":[{\"text\":\"No results\"}]}}}]}}]}}}}]}}}")
+
+def respond_ipv4(fails: Bool, closed: Bool, direct: Bool, retry: Bool, busy: Bool, denied: Bool, empty_fallback: Bool) -> IO(Unit):
+  match fails closed direct retry busy denied empty_fallback:
+    case True{} _ _ _ _ _ _:
       fail(28, "curl: (28) IPv4 connection timed out")
-    case _ True{} _ _ _ _:
+    case _ True{} _ _ _ _ _:
       eof()
-    case _ _ True{} _ _ _:
+    case _ _ True{} _ _ _ _:
       succeed()
-    case _ _ _ True{} _ _:
+    case _ _ _ True{} _ _ _:
       succeed()
-    case _ _ _ _ True{} _:
+    case _ _ _ _ True{} _ _:
       fail(22, "curl: (22) The requested URL returned error: 503\nplaytone-http:503")
-    case _ _ _ _ _ True{}:
+    case _ _ _ _ _ True{} _:
       fail(22, "curl: (22) The requested URL returned error: 403\nplaytone-http:403")
-    case _ _ _ _ _ _:
+    case _ _ _ _ _ _ True{}:
+      IO.print("{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"contents\":[{\"musicResponsiveListItemRenderer\":{\"playlistItemData\":{\"videoId\":\"ABCDEFGHIJK\"},\"flexColumns\":[{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"IPv4 Fallback Song\"}]}}},{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":[{\"text\":\"Fixture Artist\"}]}}}]}}]}}]}}}}]}}}")
+    case _ _ _ _ _ _ _:
       fail(99, "Unexpected IPv4 search.")
 
-def respond_ipv6(direct: Bool, retry: Bool, fails: Bool, bad_cert: Bool) -> IO(Unit):
-  match direct retry fails bad_cert:
-    case True{} _ _ _:
+def respond_ipv6(direct: Bool, retry: Bool, fails: Bool, bad_cert: Bool, empty_fallback: Bool) -> IO(Unit):
+  match direct retry fails bad_cert empty_fallback:
+    case True{} _ _ _ _:
       succeed()
-    case _ True{} _ _:
+    case _ True{} _ _ _:
       eof()
-    case _ _ True{} _:
+    case _ _ True{} _ _:
       eof()
-    case _ _ _ True{}:
+    case _ _ _ True{} _:
       fail(60, "curl: (60) SSL certificate problem")
-    case _ _ _ _:
+    case _ _ _ _ True{}:
+      empty_catalog_response()
+    case _ _ _ _ _:
       fail(99, "Unexpected IPv6 search.")
 
 def cover_url(id: String) -> String:
@@ -184,8 +191,24 @@ def lookup_result(matches: Bool) -> IO(Unit):
   +original = tui_song("ABCDEFGHIJK", "First Song")
   tui_rows(other ++ "," ++ video ++ Bool.pick(String, matches, "," ++ original, ""))
 
+def ipv6_probe_reply(mode: Result<&1, &1, U32 & String, String>) -> IO(Unit):
+  match mode:
+    case Done{"yes"}:
+      tui_rows(tui_song("ABCDEFGHIJK", "IPv6 Probe Song"))
+    case Done{"empty"}:
+      empty_catalog_response()
+    case _:
+      fail(7, "curl: (7) IPv6 destination unreachable")
+
+def ipv6_probe() -> IO(Unit):
+  do IO<Unit>:
+    mode : Result<&1, &1, U32 & String, String> <- IO.get_env("PLAYTONE_TEST_IPV6")
+    ipv6_probe_reply(mode)
+
 def respond(valid: Bool, browse: Bool, fixture: String, ipv4: Bool, +request: String) -> IO(Unit):
   match valid browse fixture ipv4:
+    case True{} False{} "music" False{}:
+      ipv6_probe()
     case True{} False{} "cover-lookup" _:
       do IO<Unit>:
         mode : String <- IO.try(String, IO.get_env("PLAYTONE_TEST_COVER_LOOKUP"))
@@ -193,9 +216,9 @@ def respond(valid: Bool, browse: Bool, fixture: String, ipv4: Bool, +request: St
     case True{} True{} _ _:
       browse_reply(String.contains(request, "\"continuation\":\"fill-window\""), String.contains(request, "\"continuation\":\"next-window\""), request)
     case True{} False{} "" True{}:
-      respond_ipv4(String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"ipv4-eof\""), String.contains(request, "\"query\":\"direct-ipv4\""), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"http-busy\""), String.contains(request, "\"query\":\"http-denied\""))
+      respond_ipv4(String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"ipv4-eof\""), (String.contains(request, "\"query\":\"direct-ipv4\"") || String.contains(request, "\"query\":\"direct-ok\"")), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"http-busy\""), String.contains(request, "\"query\":\"http-denied\""), String.contains(request, "\"query\":\"empty-ipv6\""))
     case True{} False{} "" False{}:
-      respond_ipv6(String.contains(request, "\"query\":\"direct-ok\""), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"bad-certificate\""))
+      respond_ipv6(String.contains(request, "\"query\":\"direct-ok\""), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"bad-certificate\""), String.contains(request, "\"query\":\"empty-ipv6\""))
     case True{} False{} query _:
       tui_results(String.contains(request, "EgWKAQIIA"), String.contains(request, "EgWKAQIgA"), String.contains(request, "EgWKAQIoA"), query)
     case False{} _ _ _:
@@ -206,7 +229,7 @@ def read_request(pair: File & Result<&1, &1, U32 & String, String>, valid: Bool,
     case (file, Done{+request}):
       do IO<Unit>:
         File.close(file)
-        fixture : String = fixture_query(String.contains(request, "\"query\":\"tui-fixture\""), String.contains(request, "\"query\":\"tui-oversized\""), String.contains(request, "\"query\":\"tui-paging\""))
+        fixture : String = Bool.pick(String, String.contains(request, "\"query\":\"music\""), "music", fixture_query(String.contains(request, "\"query\":\"tui-fixture\""), String.contains(request, "\"query\":\"tui-oversized\""), String.contains(request, "\"query\":\"tui-paging\"")))
         +art : Bool = String.contains(request, "\"query\":\"First Song Fixture Artist\"")
         respond(valid, browse, Bool.pick(String, art, "cover-lookup", fixture), ipv4, request)
     case (file, Fail{(_, cause)}):
@@ -272,11 +295,19 @@ def record(path: Result<&1, &1, U32 & String, String>, flags: String) -> IO(Unit
     case Fail{_}:
       IO.pure(Unit, Unit{})
 
+def dispatch_path(skip_log: Bool, first: String, path: Result<&1, &1, U32 & String, String>, +flags: String) -> IO(Unit):
+  match skip_log:
+    case True{}:
+      run_flags(String.contains(flags, "|--head|"), String.eq(first, "--disable"), flags)
+    case False{}:
+      do IO<Unit>:
+        record(path, flags)
+        run_flags(String.contains(flags, "|--head|"), String.eq(first, "--disable"), flags)
+
 def dispatch(first: String, +flags: String) -> IO(Unit):
   do IO<Unit>:
     path : Result<&1, &1, U32 & String, String> <- IO.get_env("PLAYTONE_TEST_CURL_LOG")
-    record(path, flags)
-    run_flags(String.contains(flags, "|--head|"), String.eq(first, "--disable"), flags)
+    dispatch_path(String.contains(flags, "|--connect-timeout|"), first, path, flags)
 
 def run(args: List<String>) -> IO(Unit):
   match args:

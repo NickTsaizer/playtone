@@ -1,5 +1,6 @@
 import Base
 import ./app_menu.bend as App
+import ./presentation/tui/view_model.bend as ViewModel
 import ./artwork.bend as Artwork
 import ./catalog.bend as Catalog
 import ./color.bend as Color
@@ -14,78 +15,6 @@ import ./player_panel.bend as Panel
 import ./result_rows.bend as Rows
 import ./terminal.bend as Terminal
 import ./ytmusic.bend as Music
-
-type Header is Data:
-  Header{back: Bool, forward: Bool, draft: Maybe<&2, String>, query: String}
-
-type View is Data:
-  View{header: Header, heading: String, items: List<&2, Catalog.Entry>, selected: Nat, first: Nat, notice: String, bar: Panel.Bar, menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>}
-
-def has_page(pages: List<&2, History.Page>) -> Bool:
-  match pages:
-    case Nil{}:
-      False{}
-    case _:
-      True{}
-
-def search_query(page: History.Page) -> String:
-  match page:
-    case History.Page{History.SearchPage{query}, _}:
-      query
-    case _:
-      ""
-
-def playlist_name(found: Maybe<&2, Library.Playlist>) -> String:
-  match found:
-    case Some{Library.Playlist{_, name, _}}:
-      name
-    case None{}:
-      "Library"
-
-def page_heading(location: History.Location, db: Library.Library) -> String:
-  match location:
-    case History.BrowsePage{title}:
-      title
-    case History.LocalPage{Library.Liked{}}:
-      Library.favorites_name()
-    case History.LocalPage{Library.Custom{id}}:
-      playlist_name(Library.playlist(db, id))
-    case History.RecentPage{}:
-      "History"
-    case _:
-      "Results"
-
-def with_notice(no_override: Bool, current: String, override: String) -> String:
-  match no_override:
-    case True{}:
-      current
-    case False{}:
-      override
-
-def snapshot_content(content: History.Content, header: Header, heading: String, plain: Bool, override: String, bar: Panel.Bar, menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>) -> View:
-  match content:
-    case History.Welcome{}:
-      View{header, heading, [], 0n, 0n, override, bar, menu, playing}
-    case History.Awaiting{_}:
-      View{header, heading, [], 0n, 0n, with_notice(plain, "Loading...", override), bar, menu, playing}
-    case History.Rejected{cause}:
-      View{header, heading, [], 0n, 0n, with_notice(plain, cause, override), bar, menu, playing}
-    case History.Found{Nil{}, _, _, note, History.Exhausted{}}:
-      View{header, heading, [], 0n, 0n, with_notice(plain, "No results. " ++ note, override), bar, menu, playing}
-    case History.Found{items, selected, first, note, paging}:
-      View{header, heading, items, selected, first, with_notice(plain, History.page_notice(paging, note), override), bar, menu, playing}
-    case History.LocalRows{_, _}:
-      View{header, heading, [], 0n, 0n, "Playlist could not be displayed.", bar, menu, playing}
-
-def snapshot_page(+page: History.Page, back: Bool, forward: Bool, draft: Maybe<&2, String>, +notice: String, bar: Panel.Bar, db: Library.Library, menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>) -> View:
-  match page:
-    case History.Page{location, content}:
-      snapshot_content(content, Header{back, forward, draft, search_query(page)}, page_heading(location, db), String.is_empty(notice), notice, bar, menu, playing)
-
-def snapshot(trail: History.Trail, draft: Maybe<&2, String>, notice: String, bar: Panel.Bar, +db: Library.Library, menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>) -> View:
-  match trail:
-    case History.Trail{past, page, future}:
-      snapshot_page(History.materialize(page, db), has_page(past), has_page(future), draft, notice, bar, db, menu, playing)
 
 def fit_color(+width: Nat, style: String, text: String) -> String:
   match width:
@@ -116,9 +45,9 @@ def top_columns(+width: Nat) -> TopColumns:
   +field = Nat.min(Nat.sub(width, navigation), Nat.min(36n, Nat.max(15n, Nat.div(width, 3n))))
   place_search(Layout.width_mode(width), Nat.sub(width, field), field)
 
-def header_regions_at(columns: TopColumns, header: Header) -> List<&2, Mouse.Region>:
+def header_regions_at(columns: TopColumns, header: ViewModel.Header) -> List<&2, Mouse.Region>:
   match columns header:
-    case TopColumns{+left, +field, _} Header{back, forward, _, _}:
+    case TopColumns{+left, +field, _} ViewModel.Header{back, forward, _, _}:
       +margin = App.left_margin()
       +title = Nat.sub(left, Nat.add(history_width(), margin))
       +back_column = Nat.add(margin, Nat.add(title, 1n))
@@ -132,7 +61,7 @@ def header_regions_at(columns: TopColumns, header: Header) -> List<&2, Mouse.Reg
         [Mouse.Region{Mouse.Search{}, Mouse.Span{search_column, 1n, field}, Mouse.Button{}}], [])
       List.append(&2, Mouse.Region, back_regions, List.append(&2, Mouse.Region, forward_regions, search_regions))
 
-def header_regions(+width: Nat, header: Header) -> List<&2, Mouse.Region>:
+def header_regions(+width: Nat, header: ViewModel.Header) -> List<&2, Mouse.Region>:
   header_regions_at(top_columns(width), header)
 
 def arrow(enabled: Bool, glyph: String) -> String:
@@ -163,16 +92,16 @@ def message_row(+width: Nat, +message: String) -> String:
   +cells = Nat.min(room, Frame.width(message))
   String.repeat(" ", Nat.sub(room, cells)) ++ Frame.fit(cells, message) ++ String.repeat(" ", Nat.min(width, 1n))
 
-def top_segments(columns: TopColumns, header: Header, message: String, search_bg: String) -> String:
+def top_segments(columns: TopColumns, header: ViewModel.Header, message: String, search_bg: String) -> String:
   match columns header:
-    case TopColumns{left, field, right} Header{back, forward, draft, query}:
+    case TopColumns{left, field, right} ViewModel.Header{back, forward, draft, query}:
       +black = Terminal.bg_index(0)
       +margin = App.left_margin()
       black ++ String.repeat(" ", margin) ++ Frame.fit(Nat.sub(left, Nat.add(history_width(), margin)), App.title()) ++ arrow(back, "≪") ++ " " ++ arrow(forward, "≫") ++
         String.repeat(" ", history_margin()) ++ search_field(field, draft, query, search_bg) ++
         black ++ message_row(right, message) ++ Terminal.csi("0m")
 
-def top_row(width: Nat, header: Header, message: String, search_bg: String) -> String:
+def top_row(width: Nat, header: ViewModel.Header, message: String, search_bg: String) -> String:
   top_segments(top_columns(width), header, message, search_bg)
 
 def message_overflow(columns: TopColumns, +message: String) -> String:
@@ -257,17 +186,11 @@ def playlist_cells(+width: Nat, +id: String, +title: String, description: String
         Terminal.csi("36m") ++ Frame.fit(width, "  → " ++ title) ++ Terminal.csi("0m")),
         Frame.fit(width, " " ++ playlist_icon() ++ title))))
 
-def special_playlist(+id: String) -> Bool:
-  String.starts_with(id, "H:") || String.starts_with(id, "P:") || String.starts_with(id, "B:")
-
-def internal_playlist_id(+id: String) -> Bool:
-  special_playlist(id) || String.starts_with(id, "A:")
-
 def playlist_metadata_id(+id: String) -> String:
-  Bool.pick(String, internal_playlist_id(id), "", " ID: " ++ id)
+  Bool.pick(String, ViewModel.internal_playlist_id(id), "", " ID: " ++ id)
 
 def playlist_metadata_description(+id: String, description: String) -> String:
-  Bool.pick(String, internal_playlist_id(id), "", " " ++ description)
+  Bool.pick(String, ViewModel.internal_playlist_id(id), "", " " ++ description)
 
 def track_favorite(id: Music.TrackId, favorites: List<&2, Music.Track>) -> Bool:
   Library.has_track(favorites, id)
@@ -346,22 +269,6 @@ def narrow_menu(width: Nat, menu: Menu.Snapshot) -> Bool:
   match menu:
     case Menu.Snapshot{_, _, _, active, _, _, _, _, _}:
       Layout.library_in_list(width, active)
-
-def selected_entry(view: View) -> Maybe<&2, Catalog.Entry>:
-  match view:
-    case View{_, _, items, selected, _, _, _, _, _}:
-      List.get(&2, Catalog.Entry, items, selected)
-
-def artwork_box(+slot: Artwork.Slot, item: Maybe<&2, Catalog.Entry>, lookup: Bool) -> Artwork.Box:
-  match item:
-    case Some{Catalog.Song{track}}:
-      Artwork.song_box(slot, Some{track}, lookup)
-    case Some{Catalog.Artist{Catalog.ArtistId{id}, _, _, cover}}:
-      Artwork.entity_box(slot, id, cover)
-    case Some{Catalog.Playlist{Catalog.PlaylistId{+id}, _, _, cover}}:
-      Bool.pick(Artwork.Box, special_playlist(id), Artwork.Box{slot, None{}, ""}, Artwork.entity_box(slot, id, cover))
-    case _:
-      Artwork.Box{slot, None{}, ""}
 
 type Details is Data:
   Details{item: Maybe<&2, Catalog.Entry>, cover_rows: Nat, image: Bool, background: String, player_image: Bool}
@@ -472,9 +379,9 @@ def player_rows(details: Details, geo: Panel.Geometry, audio: Panel.Bar, mouse: 
     case Details{_, _, _, background, player_image}:
       Panel.render(geo, audio, mouse, regions, now, player_image, background)
 
-def normal(layout: Layout.Frame, view: View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, +status: String, now: Nat, +details: Details) -> List<&2, String>:
+def normal(layout: Layout.Frame, view: ViewModel.View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, +status: String, now: Nat, +details: Details) -> List<&2, String>:
   match layout view:
-    case Layout.Frame{+width, _, +columns, Layout.Rows{top, content, _}} View{header, heading, +items, +selected, +first, +notice, audio, +menu, playing}:
+    case Layout.Frame{+width, _, +columns, Layout.Rows{top, content, _}} ViewModel.View{header, heading, +items, +selected, +first, +notice, audio, +menu, playing}:
       +top_layout = top_columns(width)
       +message = message_for(menu, notice, status)
       +overflow = message_overflow(top_layout, message)
@@ -491,14 +398,14 @@ def small(height: Nat, +width: Nat) -> List<&2, String>:
     case 1n+left:
       Frame.fit(width, "Resize (q quits)") <> List.replicate(String, left, Frame.fit(width, ""))
 
-def render_rows(usable: Bool, width: Nat, height: Nat, layout: Layout.Frame, view: View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, status: String, now: Nat, details: Details) -> List<&2, String>:
+def render_rows(usable: Bool, width: Nat, height: Nat, layout: Layout.Frame, view: ViewModel.View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, status: String, now: Nat, details: Details) -> List<&2, String>:
   match usable:
     case True{}:
       normal(layout, view, search_bg, geo, mouse, regions, status, now, details)
     case False{}:
       small(height, width)
 
-def render(+size: Layout.Viewport, view: View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, status: String, now: Nat, details: Details) -> Frame.Painted:
+def render(+size: Layout.Viewport, view: ViewModel.View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, status: String, now: Nat, details: Details) -> Frame.Painted:
   match size:
     case Layout.Viewport{+width, height, bottom_gap}:
       rows = render_rows(Layout.usable(size), width, height, Layout.frame(size), view, search_bg, geo, mouse, regions, status, now, details)

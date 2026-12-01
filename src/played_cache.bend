@@ -82,6 +82,9 @@ def fill(dir: String, track: Music.Track, source: Music.Source) -> IO(Result<&2,
         result : Result<&1, &1, U32 & String, String> <- Decoder.cache_disk(dir, Sink.rate(), Decoder.DecodeCached{value, url, agent, cover_url})
         return readable(result)
 
+def stop_fills() -> IO(Unit):
+  Decoder.stop_fills()
+
 def report(result: Result<&2, &2, String, String>) -> IO(Unit):
   match result:
     case Done{_}:

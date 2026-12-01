@@ -164,7 +164,7 @@ static AVFrame *cover_read_or_download(const CoverWork *cover) {
 
   CoverBuffer input = {0};
   int error = 0;
-  AVFrame *frame = pt_catalog_cover(dir, cover->track, cover->url, &input, &error);
+  AVFrame *frame = pt_catalog_cover(dir, cover->track, cover->url, &input, &error, NULL);
   free(input.bytes);
   if (error) cover_problem(cover->track, strerror(error));
   if (!frame && !error && strlen(cover->track) == 11 && pt_id(cover->track))

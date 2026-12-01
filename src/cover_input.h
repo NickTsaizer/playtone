@@ -4,6 +4,7 @@
 #include <curl/curl.h>
 #include <libavcodec/avcodec.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,6 +74,15 @@ static bool cover_retry(CURLcode code, long status) {
   }
 }
 
+static bool cover_cancelled(const atomic_bool *cancel) {
+  return cancel && atomic_load(cancel);
+}
+
+static int cover_progress(void *opaque, curl_off_t download_total, curl_off_t downloaded,
+    curl_off_t upload_total, curl_off_t uploaded) {
+  return cover_cancelled((const atomic_bool *)opaque) ? 1 : 0;
+}
+
 static bool cover_problem(const char *track, const char *cause) {
   char detail[256];
   snprintf(detail, sizeof(detail), "Track %s: %s", track, cause);
@@ -80,12 +90,15 @@ static bool cover_problem(const char *track, const char *cause) {
   return false;
 }
 
-static bool cover_transfer(CURL *curl, CoverBuffer *input, const char *track) {
+static bool cover_transfer(CURL *curl, CoverBuffer *input, const char *track, const atomic_bool *cancel) {
   for (unsigned attempt = 0; ; ++attempt) {
+    if (cover_cancelled(cancel)) return false;
     input->size = 0;
     CURLcode result = curl_easy_perform(curl);
+    if (cover_cancelled(cancel)) return false;
     long status = 0;
     if (result == CURLE_OK) result = curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    if (cover_cancelled(cancel)) return false;
     if (result == CURLE_OK && status == 200) {
       return input->size != 0 || cover_problem(track, "Empty HTTP response.");
     }
@@ -100,7 +113,8 @@ static bool cover_transfer(CURL *curl, CoverBuffer *input, const char *track) {
   }
 }
 
-static bool cover_fetch(const char *url, CoverBuffer *input, const char *track) {
+static bool cover_fetch(const char *url, CoverBuffer *input, const char *track, const atomic_bool *cancel) {
+  if (cover_cancelled(cancel)) return false;
   if (!*url || strlen(url) > 2048) return cover_problem(track, "Invalid artwork URL.");
   if (pthread_once(&cover_curl_once, cover_init_curl) || cover_curl_status != CURLE_OK) {
     return cover_problem(track, "Could not initialize libcurl.");
@@ -119,10 +133,13 @@ static bool cover_fetch(const char *url, CoverBuffer *input, const char *track) 
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 4000L) == CURLE_OK &&
     curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)COVER_DOWNLOAD_MAX) == CURLE_OK &&
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cover_receive) == CURLE_OK &&
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, input) == CURLE_OK;
-  ok = ok ? cover_transfer(curl, input, track) : cover_problem(track, "Could not configure artwork download.");
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, input) == CURLE_OK &&
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, cancel ? 0L : 1L) == CURLE_OK &&
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, cover_progress) == CURLE_OK &&
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, (void *)cancel) == CURLE_OK;
+  ok = ok ? cover_transfer(curl, input, track, cancel) : cover_problem(track, "Could not configure artwork download.");
   curl_easy_cleanup(curl);
-  if (!ok || !input->size) return false;
+  if (cover_cancelled(cancel) || !ok || !input->size) return false;
   memset(input->bytes + input->size, 0, AV_INPUT_BUFFER_PADDING_SIZE);
   return true;
 }

@@ -19,6 +19,9 @@ type Entry is Data:
 type Continuation is Data:
   Continuation{token: String}
 
+type RadioSource is Data:
+  RadioSource{seed: Music.TrackId, next: Maybe<&2, Continuation>, seen: List<&2, String>}
+
 type Request is Data:
   SearchSongs{query: String}
   SearchArtists{query: String}
@@ -26,6 +29,8 @@ type Request is Data:
   BrowseArtist{id: ArtistId}
   BrowsePlaylist{id: PlaylistId, params: String}
   ContinuePlaylist{next: Continuation}
+  StartRadio{seed: Music.TrackId}
+  ContinueRadio{seed: Music.TrackId, next: Continuation}
 
 type Action is Data:
   NoAction{}
@@ -35,7 +40,7 @@ type Action is Data:
 type Search is Data:
   Rows{items: List<&2, Entry>}
   RowsOverIpv4{items: List<&2, Entry>}
-  PlaylistRows{items: List<&2, Entry>, next: Maybe<&2, Continuation>, notice: String}
+  PlaylistRows{items: List<&2, Entry>, next: Maybe<&2, Continuation>, notice: String, sources: List<&2, RadioSource>, blocked: List<&2, Music.TrackId>}
   SearchFailed{message: String}
 
 type AddressFamily is Data:
@@ -49,7 +54,7 @@ type Lookup is Data:
 def activate_playlist(+id: String, +params: String, +title: String) -> Action:
   Bool.pick(Action, String.starts_with(id, "H:"), NoAction{},
     Bool.pick(Action, String.starts_with(id, "P:"),
-      OpenPage{title, BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, ""}},
+      OpenPage{title, BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, params}},
       Bool.pick(Action, String.starts_with(id, "A:") || String.starts_with(id, "B:"),
         OpenPage{title, BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, params}},
         OpenPage{title, BrowsePlaylist{PlaylistId{id}, ""}})))
@@ -255,6 +260,14 @@ def track_columns(list: List<&2, Json.Value>, id: Maybe<&2, Music.TrackId>, cove
 def track(+item: Json.Value) -> Maybe<&2, Entry>:
   track_columns(Json.items(Json.field(item, "flexColumns")), Music.track_id(Json.text(Json.path(["playlistItemData", "videoId"], item))), artwork(Json.items(Json.path(["thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails"], item)), None{}), fixed_duration(Json.items(Json.field(item, "fixedColumns"))))
 
+def radio_track(+item: Json.Value) -> Maybe<&2, Entry>:
+  +renderer = Json.field(item, "playlistPanelVideoRenderer")
+  +title = String.trim(title_runs(Json.items(Json.path(["title", "runs"], renderer))))
+  +artist = credit_runs(Json.items(Json.path(["longBylineText", "runs"], renderer)), "", True{})
+  +cover = artwork(Json.items(Json.path(["thumbnail", "thumbnails"], renderer)), None{})
+  +duration = Duration.parse(title_runs(Json.items(Json.path(["lengthText", "runs"], renderer))))
+  identified(Music.track_id(Json.text(Json.field(renderer, "videoId"))), String.is_empty(title), title, artist, cover, None{}, duration)
+
 def entity_entry(request: Request, kind: String, empty: Bool, id: String, title: String, description: String, cover: Maybe<&2, String>) -> Maybe<&2, Entry>:
   match request kind empty:
     case SearchArtists{_} "MUSIC_PAGE_TYPE_ARTIST" False{}:
@@ -286,6 +299,10 @@ def entry(request: Request, +item: Json.Value) -> Maybe<&2, Entry>:
       track(item)
     case ContinuePlaylist{_}:
       track(item)
+    case StartRadio{_}:
+      radio_track(item)
+    case ContinueRadio{_, _}:
+      radio_track(item)
     case +other:
       entity_columns(Json.items(Json.field(item, "flexColumns")), other, browse_endpoint(item), artwork(Json.items(Json.path(["thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails"], item)), None{}))
 
@@ -302,6 +319,51 @@ def from_shelf(items: List<&2, Json.Value>, +request: Request) -> List<&2, Entry
       []
     case item <> tail:
       prepend(entry(request, renderer(item)), from_shelf(tail, request))
+
+def from_radio(items: List<&2, Json.Value>, +request: Request) -> List<&2, Entry>:
+  match items:
+    case Nil{}:
+      []
+    case item <> tail:
+      prepend(entry(request, item), from_radio(tail, request))
+
+def radio_token_rows(rows: List<&2, Json.Value>) -> String:
+  match rows:
+    case Nil{}:
+      ""
+    case +first <> _:
+      +radio = Json.text(Json.path(["nextRadioContinuationData", "continuation"], first))
+      +fallback = Json.text(Json.path(["nextContinuationData", "continuation"], first))
+      Bool.pick(String, String.is_empty(radio), fallback, radio)
+
+def radio_token_from(data: Json.Value) -> String:
+  radio_token_rows(Json.items(Json.field(data, "continuations")))
+
+def valid_radio_token(+token: String) -> Bool:
+  Bool.not(String.is_empty(token)) && Nat.is_le(String.length(token), 4096n) && Music.visible(token, 33)
+
+def radio_continuation(data: Json.Value) -> Maybe<&2, Continuation>:
+  +token = radio_token_from(data)
+  Bool.pick(Maybe<&2, Continuation>, valid_radio_token(token), Some{Continuation{token}}, None{})
+
+def radio_rows(items: List<&2, Entry>, data: Json.Value) -> Search:
+  PlaylistRows{items, radio_continuation(data), "", [], []}
+
+def radio_start_tabs(tabs: List<&2, Json.Value>, body: Json.Value, request: Request) -> Search:
+  match tabs:
+    case first <> _:
+      +items = Json.items(Json.path(["tabRenderer", "content", "musicQueueRenderer", "content", "playlistPanelRenderer", "contents"], first))
+      radio_rows(from_radio(items, request), body)
+    case Nil{}:
+      SearchFailed{"YouTube Music radio response did not contain a playlist panel."}
+
+def radio_start(+body: Json.Value, request: Request) -> Search:
+  radio_start_tabs(Json.items(Json.path(["contents", "singleColumnMusicWatchNextResultsRenderer", "tabbedRenderer", "watchNextTabbedResultsRenderer", "tabs"], body)), body, request)
+
+def radio_continue(body: Json.Value, request: Request) -> Search:
+  +panel = Json.path(["continuationContents", "playlistPanelContinuation"], body)
+  +items = Json.items(Json.field(panel, "contents"))
+  radio_rows(from_radio(items, request), panel)
 
 def from_sections(items: List<&2, Json.Value>, +request: Request) -> List<&2, Entry>:
   match items:
@@ -524,7 +586,7 @@ def valid_catalog_params(+params: String) -> Bool:
 def browse_more_id(playlist: Maybe<&2, PlaylistId>, +id: String, +params: String, +title: String) -> Maybe<&2, Entry>:
   match playlist:
     case Some{PlaylistId{value}}:
-      Some{Playlist{PlaylistId{"P:" ++ value}, title, "", None{}}}
+      Some{Playlist{PlaylistId{"P:" ++ value}, title, params, None{}}}
     case None{}:
       Bool.pick(Maybe<&2, Entry>, valid_catalog_id(id) && valid_catalog_params(params),
         Some{Playlist{PlaylistId{"B:" ++ id}, title, params, None{}}}, None{})
@@ -628,7 +690,8 @@ def catalog_grid_tabs(tabs: List<&2, Json.Value>) -> Maybe<&2, List<&2, Json.Val
       None{}
 
 def catalog_grid(body: Json.Value) -> Maybe<&2, List<&2, Json.Value>>:
-  catalog_grid_tabs(Json.items(Json.path(["contents", "singleColumnBrowseResultsRenderer", "tabs"], body)) )
+  catalog_grid_tabs(Json.items(Json.path(["contents", "singleColumnBrowseResultsRenderer", "tabs"], body)))
+
 
 def grid_albums(items: List<&2, Json.Value>) -> List<&2, Entry>:
   match items:
@@ -667,6 +730,8 @@ def playlist_sections(items: List<&2, Json.Value>, +path: List<&2, String>) -> M
     case section <> rest:
       Maybe.or(&2, List<&2, Json.Value>, playlist_shelf(Json.path(path, section)), playlist_sections(rest, path))
 
+
+
 def valid_token(+token: String) -> Bool:
   Bool.not(String.is_empty(token)) && Nat.is_le(String.length(token), 4096n) && Music.visible(token, 33)
 
@@ -695,7 +760,7 @@ def continuation_token(direct: String, endpoint: Json.Value) -> String:
 def make_playlist(valid: Bool, items: List<&2, Entry>, token: String) -> Search:
   match valid:
     case True{}:
-      PlaylistRows{items, Some{Continuation{token}}, ""}
+      PlaylistRows{items, Some{Continuation{token}}, "", [], []}
     case False{}:
       SearchFailed{"YouTube Music returned an invalid playlist continuation."}
 
@@ -706,14 +771,14 @@ def playlist_marker(marker: Json.Value, items: List<&2, Entry>) -> Search:
       +token = continuation_token(Json.text(Json.path(["continuationCommand", "token"], endpoint)), endpoint)
       make_playlist(valid_token(token), items, token)
     case _:
-      PlaylistRows{items, None{}, ""}
+      PlaylistRows{items, None{}, "", [], []}
 
 def playlist_page(last: Maybe<&2, Json.Value>, items: List<&2, Entry>) -> Search:
   match last:
     case Some{row}:
       playlist_marker(Json.field(row, "continuationItemRenderer"), items)
     case None{}:
-      PlaylistRows{items, None{}, ""}
+      PlaylistRows{items, None{}, "", [], []}
 
 def playlist_catalog(rows: Maybe<&2, List<&2, Json.Value>>, request: Request) -> Search:
   match rows:
@@ -745,6 +810,10 @@ def parsed(+request: Request, body: Json.Value) -> Search:
       playlist_page_body(id, body, request)
     case ContinuePlaylist{_}:
       playlist_catalog(playlist_sections(Json.items(Json.field(body, "onResponseReceivedActions")), ["appendContinuationItemsAction", "continuationItems"]), request)
+    case StartRadio{_}:
+      radio_start(body, request)
+    case ContinueRadio{_, _}:
+      radio_continue(body, request)
     case _:
       catalog(Json.path(["contents", "tabbedSearchResultsRenderer", "tabs"], body), request)
 
@@ -761,17 +830,15 @@ def parse(request: Request, body: String) -> Search:
 def origin() -> String:
   "https://music.youtube.com"
 
+def probe_args() -> List<String>:
+  ["--disable", "--ipv6", "--silent", "--show-error", "--fail", "--connect-timeout", "1", "--max-time", "2", "--header", "Content-Type: application/json", "--header", "Origin: " ++ origin(), "--header", "Referer: " ++ origin() ++ "/", "--header", "Cookie: SOCS=CAI", "--data-binary", "@-", origin() ++ "/youtubei/v1/search?prettyPrint=false"]
+
 def probe_family(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> AddressFamily:
   match result:
-    case Done{(0, (_, _))}:
-      Ipv6{}
+    case Done{(0, (body, _))}:
+      Bool.pick(AddressFamily, String.contains(body, "musicResponsiveListItemRenderer"), Ipv6{}, Ipv4{})
     case _:
       Ipv4{}
-
-def probe_ipv6() -> IO(AddressFamily):
-  do IO<AddressFamily>:
-    result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("curl", ["--disable", "--ipv6", "--silent", "--show-error", "--head", "--max-time", "2", "--output", "/dev/null", origin() ++ "/"], "", 4096, 2500)
-    return probe_family(result)
 
 def endpoint(request: Request) -> String:
   match request:
@@ -781,11 +848,22 @@ def endpoint(request: Request) -> String:
       "browse"
     case ContinuePlaylist{_}:
       "browse"
+    case StartRadio{_}:
+      "next"
+    case ContinueRadio{_, _}:
+      "next"
     case _:
       "search"
 
-def request_args(request: Request) -> List<String>:
-  ["--silent", "--show-error", "--fail", "--write-out", "%{stderr}playtone-http:%{http_code}", "--max-time", "10", "--header", "Content-Type: application/json", "--header", "Origin: " ++ origin(), "--header", "Referer: " ++ origin() ++ "/", "--header", "Cookie: SOCS=CAI", "--data-binary", "@-", origin() ++ "/youtubei/v1/" ++ endpoint(request) ++ "?prettyPrint=false"]
+def radio_query_args(request: Request) -> List<String>:
+  match request:
+    case ContinueRadio{_, Continuation{+token}}:
+      ["--url-query", "ctoken=" ++ token, "--url-query", "continuation=" ++ token]
+    case _:
+      []
+
+def request_args(+request: Request) -> List<String>:
+  List.append(&1, String, ["--silent", "--show-error", "--fail", "--write-out", "%{stderr}playtone-http:%{http_code}", "--max-time", "10", "--header", "Content-Type: application/json", "--header", "Origin: " ++ origin(), "--header", "Referer: " ++ origin() ++ "/", "--header", "Cookie: SOCS=CAI"], List.append(&1, String, radio_query_args(request), ["--data-binary", "@-", origin() ++ "/youtubei/v1/" ++ endpoint(request) ++ "?prettyPrint=false"]))
 
 def search_args(family: AddressFamily, request: Request) -> List<String>:
   match family:
@@ -796,6 +874,13 @@ def search_args(family: AddressFamily, request: Request) -> List<String>:
 
 def filtered(query: String, filter: String) -> String:
   ",\"query\":" ++ Json.quote(query) ++ ",\"params\":\"EgWKAQ" ++ filter ++ "AWoMEA4QChADEAQQCRAF\""
+
+def radio_field(+seed: Music.TrackId) -> String:
+  match seed:
+    case Music.TrackId{id}:
+      ",\"videoId\":" ++ Json.quote(id) ++
+        ",\"playlistId\":" ++ Json.quote("RDAMVM" ++ id) ++
+        ",\"params\":\"wAEB\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\",\"watchEndpointMusicSupportedConfigs\":{\"watchEndpointMusicConfig\":{\"musicVideoType\":\"MUSIC_VIDEO_TYPE_ATV\"}}"
 
 def request_field(request: Request) -> String:
   match request:
@@ -812,6 +897,10 @@ def request_field(request: Request) -> String:
         Bool.pick(String, String.is_empty(params), "", ",\"params\":" ++ Json.quote(params))
     case ContinuePlaylist{Continuation{token}}:
       ",\"continuation\":" ++ Json.quote(token)
+    case StartRadio{seed}:
+      radio_field(seed)
+    case ContinueRadio{seed, _}:
+      radio_field(seed)
 
 def request_body(request: Request, version: String) -> String:
   "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":" ++ Json.quote(version) ++ ",\"hl\":\"en\",\"gl\":\"US\"}}" ++ request_field(request) ++ "}"
@@ -821,6 +910,10 @@ def capture_limit(request: Request) -> U32:
     case BrowsePlaylist{_, _}:
       8388608
     case ContinuePlaylist{_}:
+      8388608
+    case StartRadio{_}:
+      8388608
+    case ContinueRadio{_, _}:
       8388608
     case _:
       1000000
@@ -911,16 +1004,32 @@ def reply(result: CurlReply, +request: Request) -> Search:
     case RunFailed{code, cause}:
       capture_failure(code, cause, request)
 
-def retried(result: Search, primary: String) -> Search:
+def mark_ipv4(result: Search) -> Search:
   match result:
     case Rows{items}:
       RowsOverIpv4{items}
-    case PlaylistRows{items, next, _}:
-      PlaylistRows{items, next, "Retried over IPv4."}
+    case PlaylistRows{items, next, _, sources, blocked}:
+      PlaylistRows{items, next, "Retried over IPv4.", sources, blocked}
+    case unchanged:
+      unchanged
+
+def effective_family(family: AddressFamily, result: Search) -> AddressFamily:
+  match result:
+    case RowsOverIpv4{_}:
+      Ipv4{}
+    case PlaylistRows{_, _, notice, _, _}:
+      Bool.pick(AddressFamily, String.eq(notice, "Retried over IPv4."), Ipv4{}, family)
+    case SearchFailed{message}:
+      Bool.pick(AddressFamily, String.contains(message, "; IPv4 retry failed:"), Ipv4{}, family)
+    case _:
+      family
+
+def retried(result: Search, primary: String) -> Search:
+  match result:
     case SearchFailed{secondary}:
       SearchFailed{primary ++ "; IPv4 retry failed: " ++ secondary}
-    case already_noted:
-      already_noted
+    case successful:
+      mark_ipv4(successful)
 
 def switched(result: CurlReply, family: AddressFamily) -> Bool:
   match result family:
@@ -958,10 +1067,37 @@ def attempts(remaining: Nat, retry: Bool, +result: CurlReply, +pause: U32, +requ
     case _ _:
       IO.pure(Search, report_attempt(primary, reply(result, request)))
 
+def needs_ipv4_retry(family: AddressFamily, result: Search) -> Bool:
+  match family result:
+    case Ipv6{} Rows{Nil{}}:
+      True{}
+    case Ipv6{} PlaylistRows{Nil{}, _, notice, _, _}:
+      Bool.not(String.eq(notice, "Retried over IPv4."))
+    case _ _:
+      False{}
+
+def retry_empty_ipv4(+request: Request, +version: String) -> IO(Search):
+  do IO<Search>:
+    +next : CurlReply <- curl(Ipv4{}, request, version)
+    fallback : Search <- attempts(Retry.count(), request_retry(next), next, Retry.delay_step(), request, Ipv4{}, version, Some{"IPv6 returned an empty catalog response."})
+    return retried(fallback, "IPv6 returned an empty catalog response.")
+
+def retry_empty_response(family: AddressFamily, +request: Request, +version: String, result: Search) -> IO(Search):
+  match family result:
+    case Ipv6{} Rows{Nil{}}:
+      retry_empty_ipv4(request, version)
+    case Ipv6{} PlaylistRows{Nil{}, next, "Retried over IPv4.", sources, blocked}:
+      IO.pure(Search, PlaylistRows{[], next, "Retried over IPv4.", sources, blocked})
+    case Ipv6{} PlaylistRows{Nil{}, _, _, _, _}:
+      retry_empty_ipv4(request, version)
+    case _ unchanged:
+      IO.pure(Search, unchanged)
+
 def fetch(+request: Request, +family: AddressFamily, +version: String) -> IO(Search):
   do IO<Search>:
     +result : CurlReply <- curl(family, request, version)
-    attempts(Retry.count(), request_retry(result), result, Retry.delay_step(), request, family, version, None{})
+    answer : Search <- attempts(Retry.count(), request_retry(result), result, Retry.delay_step(), request, family, version, None{})
+    retry_empty_response(family, request, version, answer)
 
 def fetch_single_release(+request: Request, +family: AddressFamily, +version: String) -> IO(Search):
   do IO<Search>:
@@ -985,11 +1121,29 @@ def valid_request(request: Request) -> Bool:
       valid_query(query)
     case SearchPlaylists{query}:
       valid_query(query)
+    case StartRadio{Music.TrackId{+id}}:
+      Nat.is_eq(String.length(id), 11n) && Music.valid_chars(id)
+    case ContinueRadio{Music.TrackId{+id}, Continuation{+token}}:
+      Nat.is_eq(String.length(id), 11n) && Music.valid_chars(id) && valid_radio_token(token)
     case _:
       True{}
 
 def client_version() -> IO(Result<&1, &1, U32 & String, U32 & (String & String)>):
   Process.run("date", ["-u", "+1.%Y%m%d.01.00"], "", 512, 500)
+
+def probe_with_version(clock: Result<&1, &1, U32 & String, U32 & (String & String)>) -> IO(AddressFamily):
+  match clock:
+    case Done{(0, (version, _))}:
+      do IO<AddressFamily>:
+        result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("curl", probe_args(), request_body(SearchSongs{"music"}, String.trim(version)), 1000000, 2500)
+        return probe_family(result)
+    case _:
+      IO.pure(AddressFamily, Ipv4{})
+
+def probe_ipv6() -> IO(AddressFamily):
+  do IO<AddressFamily>:
+    clock : Result<&1, &1, U32 & String, U32 & (String & String)> <- client_version()
+    probe_with_version(clock)
 
 def bad_version() -> Search:
   SearchFailed{"Could not read the date for the YouTube Music client version."}
@@ -1059,7 +1213,7 @@ def single_result(result: Search, +artist: String) -> List<&2, Entry>:
       attributed_songs(only_songs(items), artist)
     case RowsOverIpv4{items}:
       attributed_songs(only_songs(items), artist)
-    case PlaylistRows{items, _, _}:
+    case PlaylistRows{items, _, _, _, _}:
       attributed_songs(only_songs(items), artist)
     case _:
       []

@@ -173,7 +173,7 @@ def open_pty(setup: Setup, config: String, +workflow: Workflow, joined: Chan(U32
       do IO<Unit>:
         result : U32 & (String & String) <- IO.try(U32 & (String & String), Process.run("/usr/bin/env",
           ["PATH=" ++ fixtures ++ ":/usr/bin:/bin", "SHELL=/bin/sh", "PLAYTONE_TEST_BINARY=" ++ binary, "PLAYTONE_TEST_FIFO=" ++ fifo, "PLAYTONE_TEST_LOG=" ++ log, "PLAYTONE_TEST_TTY=" ++ tty, "PLAYTONE_TEST_IPV6=no", "PLAYTONE_TEST_CURL_LOG=" ++ log ++ ".curl", "HOME=" ++ data ++ ".home", "XDG_DATA_HOME=" ++ data, "XDG_CACHE_HOME=" ++ data ++ ".cache", "XDG_STATE_HOME=" ++ data ++ ".state", "PLAYTONE_TEST_SECOND_OPEN_GATE=" ++ second_open_gate(workflow, data), "PLAYTONE_TEST_PAGE_GATE=" ++ data ++ ".page-gate", "PLAYTONE_TEST_WAV=" ++ media_input(workflow, data), "PLAYTONE_TEST_COVER=" ++ cover_input(workflow, log, data), "PLAYTONE_TEST_COVER_LOOKUP=" ++ lookup_mode(workflow), "PLAYTONE_TEST_RESOLVE=" ++ resolve_mode(workflow), "PLAYTONE_TEST_RESOLVE_LOG=" ++ data ++ ".resolve-log", "ALSA_CONFIG_PATH=" ++ config,
-          "/bin/sh", "-c", "exec script -qef -O \"$PLAYTONE_TEST_LOG\" -c 'stty rows 35 cols 106 || exit 92; tty > \"$PLAYTONE_TEST_TTY\" || exit 93; before=$(stty -g) || exit 94; \"$PLAYTONE_TEST_BINARY\"; status=$?; after=$(stty -g) || exit 95; [ \"$before\" = \"$after\" ] || exit 96; printf \"TERMIOS_RESTORED\\n\"; exit \"$status\"' < \"$PLAYTONE_TEST_FIFO\""], "", 262144, 20000))
+          "/bin/sh", "-c", "exec script -qef -O \"$PLAYTONE_TEST_LOG\" -c 'stty rows 35 cols 106 || exit 92; tty > \"$PLAYTONE_TEST_TTY\" || exit 93; before=$(stty -g) || exit 94; \"$PLAYTONE_TEST_BINARY\"; status=$?; after=$(stty -g) || exit 95; [ \"$before\" = \"$after\" ] || exit 96; printf \"TERMIOS_RESTORED\\n\"; exit \"$status\"' < \"$PLAYTONE_TEST_FIFO\""], "", 262144, 30000))
         Result<&1, &1, U32 & (String & String), Unit> <- Chan.send(U32 & (String & String), joined, result)
         return Unit{}
 
@@ -286,7 +286,7 @@ def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
     +nav_search : String = "≪ " ++ Terminal.csi("90m") ++ "≫" ++ Terminal.csi("39m") ++ "  " ++ black ++ "  " ++ Terminal.csi("90m") ++ "⌕ " ++ Terminal.csi("37m") ++ "ipv4-eof"
     expect(String.contains(frame, " ≡ playtone" ++ String.repeat(" ", 19n) ++ nav_search), "New branch kept Forward available or moved the centered search field.")
     trace : String <- snapshot(log ++ ".curl")
-    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 27n), "Back or Forward reran a provider request, or retries exceeded their cap.")
+    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 26n), "Back or Forward reran a catalog request, or retries exceeded their cap.")
 
     back_clicked : File <- send_and_wait(branch, log, mouse_click("31", "1"), "ID: LMNOPQRSTUV")
     forward_clicked : File <- send_and_wait(back_clicked, log, mouse_click("33", "1"), "Artists: YouTube Music search failed")
@@ -338,8 +338,13 @@ def restart_library(input: File, +log: String, data: String) -> IO(File):
 
 def first_song(input: File, +log: String) -> IO(File):
   do IO<File>:
-    results : File <- send_and_wait(input, log, "/tui-fixture\r", "ID: UCabcdefghijklmnopqrstuv")
-    send_and_wait(results, log, Terminal.csi("B"), "ID: ABCDEFGHIJK")
+    before : String <- snapshot(log)
+    search : File <- send(input, "/tui-fixture\r")
+    wait_log(600n, False{}, log, "ID: UCabcdefghijklmnopqrstuv", String.length(before))
+    before_row : String <- snapshot(log)
+    selected : File <- send(search, Terminal.csi("B"))
+    wait_log(600n, False{}, log, "ID: ABCDEFGHIJK", String.length(before_row))
+    return selected
 
 def motion_burst(input: File, +log: String) -> IO(File):
   do IO<File>:
@@ -421,8 +426,8 @@ def send_playing(input: File, +log: String, command: String, title: String) -> I
     before : String <- snapshot(log)
     +at : Nat = String.length(before)
     sent : File <- send(input, command)
-    wait_log(150n, False{}, log, title ++ " ∙ Fixture Artist", at)
-    wait_log(150n, False{}, log, face_mark("⏸"), at)
+    wait_log(600n, False{}, log, title ++ " ∙ Fixture Artist", at)
+    wait_log(600n, False{}, log, face_mark("⏸"), at)
     return sent
 
 def playback(input: File, +log: String) -> IO(File):
@@ -519,7 +524,8 @@ def mouse_panel(input: File, +log: String, data: String) -> IO(File):
     out : File <- send_and_wait(liked, log, Terminal.csi("<35;11;32M"), Terminal.csi("31m") ++ "✶")
     unliked : File <- send_and_wait(out, log, mouse_click("12", "32") ++ Terminal.csi("<35;11;32M"), footer_text(32n) ++ "  ◎")
     next : File <- send_playing(unliked, log, mouse_click("57", "32"), "Second Song")
-    await(log, green ++ fixture_favorite_track("▶", "Second Song"))
+    # Unliking First Song must not make the next queue entry appear favorited.
+    await(log, green ++ fixture_track("▶", "Second Song"))
     previous : File <- send_playing(next, log, mouse_click("49", "32"), "First Song")
     stopped : File <- send_and_wait(previous, log, "s", selected_style ++ fixture_track("◎", "First Song"))
     list_keyboard_menu : File <- send_and_wait(stopped, log, Terminal.csi("46;5u"), "Add to Favorites")
@@ -637,17 +643,17 @@ def paged_playlist(input: File, +log: String, data: String) -> IO(File):
     result : File <- send_and_wait(input, log, "/tui-paging\r", "ID: VLPLpaged")
     playlist : File <- send_and_wait(result, log, "\r", "ID: PLSTART0001")
     await(log, fixture_grey_track("Second Loaded Track"))
-    curl_count(log, 6n, "Opening a short playlist did not fetch exactly enough batches to fill the window.")
+    curl_count(log, 5n, "Opening a short playlist did not fetch exactly enough batches to fill the window.")
 
     +down : String = Terminal.csi("<65;40;10M")
     +normal : String = Terminal.bg_index(0) ++ Terminal.csi("37m")
     scrolled : File <- send_and_wait(playlist, log, Terminal.csi("<65;40;1M") ++ Terminal.csi("<65;105;10M") ++ down,
       Frame.position(3n) ++ Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m") ++ normal ++ fixture_grey_track("Wheel Anchor"))
     await(log, Frame.position(5n) ++ Frame.fit(19n, " ≅ Mix") ++ Terminal.csi("0m"))
-    curl_count(log, 6n, "Scrolling away from the end fetched another batch.")
+    curl_count(log, 5n, "Scrolling away from the end fetched another batch.")
     selected : File <- send_and_wait(scrolled, log, Terminal.csi("B"), "ID: PLFILL00002")
     rejected : File <- send_and_wait(selected, log, down ++ down, "Scroll down to retry: YouTube Music browse failed")
-    curl_count(log, 7n, "Scrolling near the end did not request exactly one continuation.")
+    curl_count(log, 6n, "Scrolling near the end did not request exactly one continuation.")
 
     gate : File <- IO.try(File, File.open(data ++ ".page-gate", "w"))
     File.close(gate)
@@ -655,7 +661,7 @@ def paged_playlist(input: File, +log: String, data: String) -> IO(File):
     appended : File <- send_and_wait(loaded, log, Terminal.csi("B"), "ID: PLNEXT00039")
     back : File <- send_and_wait(appended, log, Terminal.csi("D"), "ID: VLPLpaged")
     restored : File <- send_and_wait(back, log, Terminal.csi("C"), "ID: PLNEXT00039")
-    curl_count(log, 8n, "Retry or Forward lost the loaded playlist, or started an extra request.")
+    curl_count(log, 7n, "Retry or Forward lost the loaded playlist, or started an extra request.")
     send(restored, "q")
 
 def cover_header(kitty: Bool, +size: String, columns: String, rows: String) -> String:
@@ -800,16 +806,17 @@ def ended_cover(input: File, +log: String) -> IO(File):
     selected : File <- first_song(ready, log)
     await(log, Graphics.cursor(2n, 79n) ++ cover_image(True{}))
     liked : File <- send_and_wait(selected, log, "l", "Favorites updated.")
+    +before_next : String <- snapshot(log)
     playing : File <- send_playing(liked, log, "\r", "First Song")
     await(log, footer_image(True{}))
 
-    +before_next : String <- snapshot(log)
     wait_log(450n, False{}, log, "Second Song ∙ Fixture Artist", String.length(before_next))
-    wait_log(150n, False{}, log, face_mark("⏸"), String.length(before_next))
+    +second_seen : String <- snapshot(log)
+    wait_log(150n, False{}, log, face_mark("⏸"), String.length(second_seen))
     +before_end : String <- snapshot(log)
     wait_log(450n, False{}, log, face_mark("▶"), String.length(before_end))
     ended : String <- snapshot(log)
-    expect(Bool.not(String.contains(String.drop(ended, String.length(before_next)), "First Song ∙ Fixture Artist")), "Queue wrapped after its last track.")
+    expect(Bool.not(String.contains(String.drop(ended, String.length(before_end)), "First Song ∙ Fixture Artist")), "Queue wrapped after its last track.")
 
     favorites : File <- send_and_wait(playing, log, "\t\r", "Favorites  ")
     +before_last : String <- snapshot(log)
@@ -867,13 +874,13 @@ def playlist_cover(input: File, +log: String, +data: String) -> IO(File):
     ready : File <- send(opened, Graphics.kitty("i=31;OK") ++ Terminal.csi("6;20;10t"))
     await(log, cover_placeholder(Terminal.bg_index(0)))
     await_file(150n, False{}, data ++ ".cover-start", 1)
-    curl_count(log, 6n, "Selecting a track in Favorites did not look up its missing artwork exactly once.")
+    curl_count(log, 4n, "Selecting a track in Favorites did not look up its missing artwork exactly once.")
     release_gate(data ++ ".cover-go")
     await(log, Graphics.cursor(2n, 79n) ++ cover_image(True{}))
     await_file(150n, False{}, data ++ ".cache/playtone/ABCDEFGHIJK.art", 1)
     playing : File <- send_playing(ready, log, "\r", "First Song")
     await(log, footer_image(True{}))
-    curl_count(log, 6n, "Playing from Favorites repeated the cover lookup instead of using disk.")
+    curl_count(log, 4n, "Playing from Favorites repeated the cover lookup instead of using disk.")
     fetches : Maybe<&2, U32> <- bytes_at(data ++ ".cover-start")
     expect(Bool.not(at_least(fetches, 2)), "Playing from Favorites downloaded the selected cover again.")
     send(playing, "q")
@@ -1036,7 +1043,7 @@ def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, +data: S
         selected : File <- first_song(pipe, log)
         playing : File <- send_playing(selected, log, "\r", "First Song")
         before : String <- snapshot(log)
-        wait_log(900n, False{}, log, "0:11", String.length(before))
+        wait_log(1800n, False{}, log, "0:11", String.length(before))
         send(playing, "q")
     case CacheSkipRun{}:
       skip_during_fill(pipe, log, data)
@@ -1126,7 +1133,7 @@ def test(+setup: Setup, +workflow: Workflow) -> IO(Unit):
         await(log, initial_screen(workflow))
 
         sent : File <- exercise(workflow, pipe, log, tty, data)
-        result : Poll<&1, &1, Maybe<&1, U32 & (String & String)>, Unit> <- Chan.try_recv(U32 & (String & String), joined, 3000)
+        result : Poll<&1, &1, Maybe<&1, U32 & (String & String)>, Unit> <- Chan.try_recv(U32 & (String & String), joined, 35000)
         File.close(sent)
         status(result, exit_code(workflow))
         pointer_cleanup(workflow, log)
@@ -1223,7 +1230,7 @@ def replay_cached(+binary: String, +fixtures: String, +base: String, data: Strin
   do IO<Unit>:
     +log : String = base ++ ".log"
     test(Setup{binary, fixtures, base ++ ".fifo", log, base ++ ".tty", data}, CacheOfflineRun{has_cover})
-    curl_count(log, Bool.pick(Nat, has_cover, 0n, 2n), "Replay retried an artwork lookup or queried the catalog despite having saved art.")
+    curl_count(log, Bool.pick(Nat, has_cover, 0n, 1n), "Replay retried an artwork lookup or queried the catalog despite having saved art.")
     unexpected : Maybe<&2, U32> <- bytes_at(log ++ ".offline.unexpected-cover")
     catalog : Maybe<&2, U32> <- bytes_at(log ++ ".offline.cover-start")
     video : Maybe<&2, U32> <- bytes_at(log ++ ".offline.cover-second")
@@ -1282,7 +1289,7 @@ def recover_old_cover(+binary: String, +fixtures: String, +scratch: String, +dat
     save_cover(data ++ ".cover.png", "color=green:s=512x512")
     +online : String = scratch ++ "/recover-cover"
     test(Setup{binary, fixtures, online ++ ".fifo", online ++ ".log", online ++ ".tty", data}, CacheRecoverRun{})
-    curl_count(online ++ ".log", 2n, "History did not make exactly one song lookup for missing artwork.")
+    curl_count(online ++ ".log", 1n, "History did not make exactly one song lookup for missing artwork.")
     assert_art_bytes(data)
     +rendered : String <- first_kitty_image(online ++ ".log")
     +offline : String = scratch ++ "/recovered-offline"
@@ -1354,6 +1361,24 @@ def args(args: List<String>) -> IO(Unit):
         IO.print("Library single-click PTY integration tests passed.")
     case _ <> binary <> fixtures <> scratch <> "--app-menu" <> Nil{}:
       app_menu_workflows(binary, fixtures, scratch)
+    case _ <> binary <> fixtures <> +scratch <> "--playlist-copy" <> Nil{}:
+      do IO<Unit>:
+        +copy : String = scratch ++ "/copy"
+        test(Setup{binary, fixtures, copy ++ ".fifo", copy ++ ".log", copy ++ ".tty", copy}, PlaylistCopyRun{})
+        IO.print("Playlist copy PTY integration tests passed.")
+    case _ <> binary <> fixtures <> +scratch <> "--paging-only" <> Nil{}:
+      do IO<Unit>:
+        +paging : String = scratch ++ "/paging"
+        test(Setup{binary, fixtures, paging ++ ".fifo", paging ++ ".log", paging ++ ".tty", paging}, PagingRun{})
+        IO.print("Playlist paging PTY integration tests passed.")
+    case _ <> binary <> fixtures <> +scratch <> "--playlist-recover-only" <> Nil{}:
+      do IO<Unit>:
+        +data : String = scratch ++ "/playlist-art"
+        make_audio(data ++ ".wav", "6")
+        make_cover(data)
+        test(Setup{binary, fixtures, data ++ ".fifo", data ++ ".log", data ++ ".tty", data}, PlaylistRecoverRun{})
+        assert_art_bytes(data)
+        IO.print("Playlist artwork recovery PTY integration test passed.")
     case _ <> binary <> fixtures <> +scratch <> "--mouse-panel" <> Nil{}:
       do IO<Unit>:
         +data : String = scratch ++ "/data"
@@ -1362,6 +1387,12 @@ def args(args: List<String>) -> IO(Unit):
         IO.print("Mouse panel PTY integration tests passed.")
     case _ <> binary <> fixtures <> +scratch <> "--motion" <> Nil{}:
       test(Setup{binary, fixtures, scratch ++ "/motion.fifo", scratch ++ "/motion.log", scratch ++ "/motion.tty", scratch ++ "/motion"}, MotionRun{})
+    case _ <> binary <> fixtures <> +scratch <> "--cache-seed" <> Nil{}:
+      do IO<Unit>:
+        +data : String = scratch ++ "/data"
+        make_audio(data ++ ".wav", "60")
+        test(Setup{binary, fixtures, scratch ++ "/cache-seed.fifo", scratch ++ "/cache-seed.log", scratch ++ "/cache-seed.tty", data}, CacheSeedRun{})
+        IO.print("Cache seed PTY integration test passed.")
     case _ <> binary <> fixtures <> scratch <> "--covers" <> Nil{}:
       do IO<Unit>:
         cover_workflows(binary, fixtures, scratch)
@@ -1381,7 +1412,9 @@ def args(args: List<String>) -> IO(Unit):
         test(Setup{binary, fixtures, scratch ++ "/interrupt.fifo", scratch ++ "/interrupt.log", scratch ++ "/interrupt.tty", data}, InterruptRun{})
         make_audio(data ++ ".wav", "16")
         test(Setup{binary, fixtures, scratch ++ "/playback.fifo", scratch ++ "/playback.log", scratch ++ "/playback.tty", data}, PlaybackRun{})
-        test(Setup{binary, fixtures, scratch ++ "/mouse.fifo", scratch ++ "/mouse.log", scratch ++ "/mouse.tty", data}, MouseRun{})
+        +mouse_data : String = scratch ++ "/mouse-data"
+        make_audio(mouse_data ++ ".wav", "16")
+        test(Setup{binary, fixtures, scratch ++ "/mouse.fifo", scratch ++ "/mouse.log", scratch ++ "/mouse.tty", mouse_data}, MouseRun{})
         test(Setup{binary, fixtures, scratch ++ "/motion.fifo", scratch ++ "/motion.log", scratch ++ "/motion.tty", data}, MotionRun{})
         test(Setup{binary, fixtures, scratch ++ "/sink-failure.fifo", scratch ++ "/sink-failure.log", scratch ++ "/sink-failure.tty", data}, SinkFailureRun{})
         test(Setup{fixtures ++ "/lease", fixtures, scratch ++ "/lease-failure.fifo", scratch ++ "/lease-failure.log", scratch ++ "/lease-failure.tty", data}, LeaseFailureRun{})

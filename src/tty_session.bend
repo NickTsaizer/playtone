@@ -1,6 +1,7 @@
 import Base
 import ./app_menu.bend as App
 import ./cover_state.bend as Artwork
+import ./catalog.bend as Catalog
 import ./color.bend as Color
 import ./graphics.bend as Graphics
 import ./keys.bend as Keys
@@ -217,11 +218,11 @@ def entered(reply: File & Result<&1, &1, U32 & String, Unit>, device: String, sa
         cleaned : Result<&2, &2, String, Unit> <- release(Lease{device, saved, InputQueue{input, []}, output, initial_display(art)})
         return entry_error(cleaned, cause)
 
-def configured(result: Probe.ProcessResult, +device: String, +saved: String, input: File, output: File) -> IO(Result<&2, &1, String, Lease>):
+def configured(result: Probe.ProcessResult, +device: String, +saved: String, input: File, output: File, family: Catalog.AddressFamily) -> IO(Result<&2, &1, String, Lease>):
   match result:
     case Probe.ProcessResult{0, _, _}:
       do IO<Result<&2, &1, String, Lease>>:
-        art : Artwork.State <- Artwork.open()
+        art : Artwork.State <- Artwork.open(family)
         written : File & Result<&1, &1, U32 & String, Unit> <- File.write(output, enter_screen())
         entered(written, device, saved, input, art)
     case Probe.ProcessResult{_, _, cause}:
@@ -229,25 +230,25 @@ def configured(result: Probe.ProcessResult, +device: String, +saved: String, inp
         restored : Probe.ProcessResult <- Probe.stty(device, [saved])
         open_failure(input, output, restore_failure(restored, "Could not set raw terminal mode: " ++ cause))
 
-def settings(result: Probe.ProcessResult, +device: String, input: File, output: File) -> IO(Result<&2, &1, String, Lease>):
+def settings(result: Probe.ProcessResult, +device: String, input: File, output: File, family: Catalog.AddressFamily) -> IO(Result<&2, &1, String, Lease>):
   match result:
     case Probe.ProcessResult{0, saved, _}:
       do IO<Result<&2, &1, String, Lease>>:
         raw : Probe.ProcessResult <- Probe.stty(device, ["raw", "-echo", "min", "0", "time", "1"])
-        configured(raw, device, String.trim(saved), input, output)
+        configured(raw, device, String.trim(saved), input, output, family)
     case Probe.ProcessResult{_, _, cause}:
       open_failure(input, output, "Could not save terminal settings: " ++ cause)
 
-def detected(found: Maybe<&2, String>, input: File, output: File) -> IO(Result<&2, &1, String, Lease>):
+def detected(found: Maybe<&2, String>, input: File, output: File, family: Catalog.AddressFamily) -> IO(Result<&2, &1, String, Lease>):
   match found:
     case None{}:
       open_failure(input, output, "Fullscreen needs a shared foreground terminal for input and output.")
     case Some{+device}:
       do IO<Result<&2, &1, String, Lease>>:
         saved : Probe.ProcessResult <- Probe.stty(device, ["-g"])
-        settings(saved, device, input, output)
+        settings(saved, device, input, output, family)
 
-def acquire(input: File, output: File) -> IO(Result<&2, &1, String, Lease>):
+def acquire(input: File, output: File, family: Catalog.AddressFamily) -> IO(Result<&2, &1, String, Lease>):
   do IO<Result<&2, &1, String, Lease>>:
     found : Maybe<&2, String> <- Probe.foreground_device()
-    detected(found, input, output)
+    detected(found, input, output, family)
