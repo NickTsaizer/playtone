@@ -1,7 +1,7 @@
 import Base
 import ../src/application/navigation.bend as Navigation
 import ../src/catalog.bend as Catalog
-import ../src/controls.bend as Controls
+import ../src/queue.bend as Queue
 import ../src/history.bend as History
 import ../src/keys.bend as Keys
 import ../src/selection.bend as Selection
@@ -117,7 +117,7 @@ def verify_open_local() -> IO(Unit):
     +page : History.Page = Navigation.current_page(trail, db)
     expect(Nat.is_eq(page_count(page), 2n), "Opening a local playlist did not materialize its tracks.")
     expect(String.eq(entry_id(History.selected(page)), "AAAAAAAAAAA"), "A newly opened local playlist did not start at its first track.")
-    expect(String.eq(queue_id(Controls.queue_current(Navigation.queue_of(page))), "AAAAAAAAAAA"), "Playback queue was not captured from the materialized local playlist.")
+    expect(String.eq(queue_id(Queue.queue_current(Navigation.queue_of(page))), "AAAAAAAAAAA"), "Playback queue was not captured from the materialized local playlist.")
     expect(is_custom_page(History.current(trail), 1), "Opening a local playlist did not push its target into History.")
 
 def verify_local_target() -> IO(Unit):
@@ -141,6 +141,24 @@ def verify_history_movement() -> IO(Unit):
     expect(String.eq(search_query(History.current(forward)), "second"), "Right did not move to the next History page.")
     expect(String.eq(search_query(History.current(unchanged)), "second"), "A non-navigation key changed the History page.")
 
+def queue_count(queue: Queue.Queue) -> Nat:
+  match queue:
+    case Queue.Queue{items, _}:
+      List.length(&2, Queue.QueueEntry, items)
+
+def verify_catalog_queue_projection() -> IO(Unit):
+  do IO<Unit>:
+    +a : Music.Track = track("AAAAAAAAAAA", "A")
+    +b : Music.Track = track("BBBBBBBBBBB", "B")
+    +page : History.Page = History.Page{History.SearchPage{"mixed"}, History.Found{
+      [Catalog.Artist{Catalog.ArtistId{"artist"}, "Artist", "", None{}},
+       Catalog.Song{a},
+       Catalog.Playlist{Catalog.PlaylistId{"playlist"}, "Playlist", "", None{}},
+       Catalog.Song{b}], 3n, 0n, "", History.Exhausted{}}}
+    +queue : Queue.Queue = Navigation.queue_of(page)
+    expect(Nat.is_eq(queue_count(queue), 2n), "Catalog projection did not exclude non-track entries from the playback queue.")
+    expect(String.eq(queue_id(Queue.queue_current(queue)), "BBBBBBBBBBB"), "Catalog projection did not preserve the selected song's index.")
+
 def verify_row_selection() -> IO(Unit):
   do IO<Unit>:
     +a : Music.Track = track("AAAAAAAAAAA", "A")
@@ -160,5 +178,6 @@ def main() -> IO(Unit):
     verify_open_local()
     verify_local_target()
     verify_history_movement()
+    verify_catalog_queue_projection()
     verify_row_selection()
     IO.print("Navigation tests passed.")

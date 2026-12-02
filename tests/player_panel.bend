@@ -1,6 +1,7 @@
 import Base
 import ../src/artwork.bend as Artwork
 import ../src/controls.bend as Controls
+import ../src/queue.bend as Queue
 import ../src/library.bend as Library
 import ../src/playback.bend as Playback
 import ../src/tui.bend as Tui
@@ -194,7 +195,7 @@ def verify_mouse() -> IO(Unit):
 def verify_stopped_cover() -> IO(Unit):
   do IO<Unit>:
     +track : Music.Track = Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "На закате", "Author", None{}, None{}, None{}}
-    +stopped : TuiPlayback.Sound = TuiPlayback.Sound{Playback.State{8n, Playback.Idle{}}, None{}, TuiPlayback.TrackView{Some{track}, 0, 12000, None{}, None{}, ""}, Controls.Queue{[Controls.QueueEntry{track, 0, False{}}], 0n}, None{}, TuiPlayback.SoundPrefs{Playback.Settings{False{}, 75}, 75}, None{}}
+    +stopped : TuiPlayback.Sound = TuiPlayback.Sound{Playback.State{8n, Playback.Idle{}}, None{}, TuiPlayback.TrackView{Some{track}, 0, 12000, None{}, None{}, ""}, Queue.Queue{[Queue.QueueEntry{track, 0, False{}}], 0n}, None{}, TuiPlayback.SoundPrefs{Playback.Settings{False{}, 75}, 75}, None{}}
     expect(Bool.not(Maybe.is_some(&2, Music.TrackId, TuiView.active_track(stopped))), "Stopped track still showed as playing in results.")
     +bar : Panel.Bar = TuiView.sound_bar(stopped, Library.empty())
     expect(has_cover(Panel.cover_box(Panel.geometry(Layout.frame(Layout.viewport(106n, 35n)), bar), bar)), "Stopped track kept its title but lost its cover.")
@@ -209,7 +210,7 @@ def shows_pending(bar: Panel.Bar) -> Bool:
 def verify_pending(bar: Panel.Bar) -> IO(Unit):
   match bar:
     case Panel.Bar{Some{+track}, _, _, _, _, total, _, _}:
-      +queue : Controls.Queue = Controls.Queue{[Controls.QueueEntry{track, 0, False{}}], 0n}
+      +queue : Queue.Queue = Queue.Queue{[Queue.QueueEntry{track, 0, False{}}], 0n}
       pending : Maybe<&2, TuiPlayback.PlayRequest> = Some{TuiPlayback.PlayRequest{track, queue, 42000, False{}, None{}}}
       current : TuiPlayback.TrackView = TuiPlayback.TrackView{Some{track}, 12000, 0, total, None{}, ""}
       +sound : TuiPlayback.Sound = TuiPlayback.Sound{Playback.State{8n, Playback.Idle{}}, None{}, current, queue, pending, TuiPlayback.SoundPrefs{Playback.Settings{False{}, 75}, 75}, None{}}

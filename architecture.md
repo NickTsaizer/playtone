@@ -353,7 +353,8 @@ The current tree already contains useful pieces, but some responsibilities are s
 | Current code | Target responsibility |
 |---|---|
 | `playback.bend` | Domain PlaybackState and report policy |
-| `controls.bend` queue section | Domain Queue; transport/volume/seek helpers remain separate |
+| `queue.bend` | Domain Queue entries, capture, Fisher–Yates ordering, shuffle restoration and next/previous policy |
+| `controls.bend` | Volume scaling, playhead/time calculations, seek and slider math |
 | `track_group.bend`, `recommendations.bend` | Domain TrackGroup and recommendation rules |
 | `radio_queue.bend` | Domain Radio queue/deduplication policy |
 | `application/radio_coordinator.bend` | Application Radio session state, source refill and candidate events |
@@ -383,6 +384,7 @@ The migration is incremental. The following boundaries have been extracted from 
 
 - `application/playback_coordinator.bend` owns the current playback state, queue-facing transport operations, workers and playback reports. It holds only a `RadioCoordinator.Handle`; it applies candidate batches to the playback queue but does not own Radio sources, continuation state or refill requests. The audio worker still calls the existing music-player infrastructure directly; a fully isolated AudioEngine port/adapter is still future work.
 - `application/radio_coordinator.bend` owns Radio session state: source identities, blocked/seen track IDs, continuation/refill state and its bounded reply channel. It fetches recommendations, polls refill results and emits `Candidates` updates. It never mutates the playback queue. TUI only projects the current History page into a Radio state and passes the resulting handle to PlaybackCoordinator.
+- `queue.bend` now owns the playback queue model and its pure policy. It has no dependency on terminal input, renderer state, or transport controls. Catalog pages are converted into queue tracks at the application boundary; playback/Radio code uses its explicit queue API. `controls.bend` is limited to volume, elapsed time, seek and slider calculations.
 - `presentation/tui/state.bend` owns the TUI navigation/session types.
 - `presentation/tui/view_model.bend` owns display-ready state derivation, including player-panel and context-independent row data.
 - `presentation/tui/draw_prepare.bend`, `draw_present.bend`, `draw_runtime.bend` and `render_types.bend` implement a narrow renderer boundary. The renderer accepts a `Render.Input` and returns `Drawn` or `Failed`; it does not receive Browser, Lookup, Sound, playback workers or the full TUI Session.

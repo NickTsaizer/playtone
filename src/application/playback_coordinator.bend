@@ -1,5 +1,6 @@
 import Base
 import ../controls.bend as Controls
+import ../queue.bend as Queue
 import ../music_player.bend as MusicPlayer
 import ../playback.bend as Playback
 import ../radio_queue.bend as RadioQueue
@@ -13,7 +14,7 @@ type TrackView is Data:
   TrackView{track: Maybe<&2, Music.Track>, start: U32, estimated_frames: U32, total: Maybe<&2, U32>, carry: Maybe<&2, Chan(U32)>, warning: String}
 
 type PlayRequest is Data:
-  PlayRequest{track: Music.Track, queue: Controls.Queue, start: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>}
+  PlayRequest{track: Music.Track, queue: Queue.Queue, start: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>}
 
 type SoundPrefs is Data:
   SoundPrefs{settings: Playback.Settings, restore_volume: U32}
@@ -23,7 +24,7 @@ type Sound is Data:
     state: Playback.State,
     worker: Maybe<&2, Worker>,
     track: TrackView,
-    queue: Controls.Queue,
+    queue: Queue.Queue,
     pending: Maybe<&2, PlayRequest>,
     preferences: SoundPrefs,
     radio: Maybe<&2, RadioCoordinator.Handle>
@@ -111,24 +112,24 @@ def sound_stop(sound: Sound) -> IO(Sound):
         cancel_worker(worker)
         return Sound{mark_stopping(state), worker, track, queue, None{}, preferences, None{}}
 
-def play_at(chosen: Maybe<&2, Music.Track>, queue: Controls.Queue, start: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>, sound: Sound) -> IO(Sound):
+def play_at(chosen: Maybe<&2, Music.Track>, queue: Queue.Queue, start: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>, sound: Sound) -> IO(Sound):
   match chosen:
     case Some{track}:
       sound_request(PlayRequest{track, queue, start, paused, carry}, sound)
     case None{}:
       IO.pure(Sound, sound)
 
-def sound_select(+queue: Controls.Queue, start: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>, sound: Sound) -> IO(Sound):
+def sound_select(+queue: Queue.Queue, start: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>, sound: Sound) -> IO(Sound):
   match queue:
-    case Controls.Queue{_, _}:
-      play_at(Controls.queue_current(queue), queue, start, paused, carry, sound)
+    case Queue.Queue{_, _}:
+      play_at(Queue.queue_current(queue), queue, start, paused, carry, sound)
 
 def sound_shuffle.apply(+sound: Sound, +seed: U32) -> Sound:
   match sound:
     case Sound{state, worker, track, queue, Some{PlayRequest{next, next_queue, offset, paused, carry}}, +preferences, radio}:
-      Sound{state, worker, track, queue, Some{PlayRequest{next, Controls.toggle_shuffle(next_queue, seed), offset, paused, carry}}, preferences, radio}
+      Sound{state, worker, track, queue, Some{PlayRequest{next, Queue.toggle_shuffle(next_queue, seed), offset, paused, carry}}, preferences, radio}
     case Sound{state, worker, track, queue, None{}, +preferences, radio}:
-      Sound{state, worker, track, Controls.toggle_shuffle(queue, seed), None{}, preferences, radio}
+      Sound{state, worker, track, Queue.toggle_shuffle(queue, seed), None{}, preferences, radio}
 
 def sound_shuffle(+sound: Sound) -> IO(Sound):
   do IO<Sound>:
@@ -146,25 +147,25 @@ def sound_toggle(+sound: Sound) -> IO(Sound):
     case Sound{state, worker, track, queue, pending, SoundPrefs{Playback.Settings{paused, volume}, restore}, radio}:
       IO.pure(Sound, Sound{state, worker, track, queue, pending, SoundPrefs{Playback.Settings{Bool.not(paused), volume}, restore}, radio})
 
-def move_track(unchanged: Bool, restart: Bool, +queue: Controls.Queue, sound: Sound) -> IO(Sound):
+def move_track(unchanged: Bool, restart: Bool, +queue: Queue.Queue, sound: Sound) -> IO(Sound):
   match unchanged restart:
     case True{} False{}:
       IO.pure(Sound, sound)
     case _ _:
       sound_select(queue, 0, False{}, None{}, sound)
 
-def move_step(step: Controls.Step, sound: Sound) -> IO(Sound):
+def move_step(step: Queue.Step, sound: Sound) -> IO(Sound):
   match step:
-    case Controls.Step{queue, unchanged, restart}:
+    case Queue.Step{queue, unchanged, restart}:
       move_track(unchanged, restart, queue, sound)
 
 def sound_step(+forward: Bool, +sound: Sound) -> IO(Sound):
   match sound:
     case Sound{_, _, track, queue, _, _, _}:
       +position = elapsed(track)
-      move_step(Controls.step_queue(queue, forward, position), sound)
+      move_step(Queue.step_queue(queue, forward, position), sound)
 
-def seek_at(same: Bool, queue: Controls.Queue, offset: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>, sound: Sound) -> IO(Sound):
+def seek_at(same: Bool, queue: Queue.Queue, offset: U32, paused: Bool, carry: Maybe<&2, Chan(U32)>, sound: Sound) -> IO(Sound):
   match same:
     case True{}:
       IO.pure(Sound, sound)
@@ -266,7 +267,7 @@ def report_state(target: Playback.ReportTarget, generation: Nat, report: Playbac
     case _ _:
       sound
 
-def after_release(pending: Maybe<&2, PlayRequest>, state: Playback.State, track: TrackView, queue: Controls.Queue, +preferences: SoundPrefs, radio: Maybe<&2, RadioCoordinator.Handle>) -> IO(Sound):
+def after_release(pending: Maybe<&2, PlayRequest>, state: Playback.State, track: TrackView, queue: Queue.Queue, +preferences: SoundPrefs, radio: Maybe<&2, RadioCoordinator.Handle>) -> IO(Sound):
   match pending preferences:
     case Some{request} SoundPrefs{Playback.Settings{_, level}, restore}:
       start_worker(request, state, level, restore, radio)
@@ -289,7 +290,7 @@ def finish_worker(target: Playback.ReportTarget, +report: Playback.Report, sound
     case Playback.Current{} Playback.Ended{} Sound{state, worker, track, +queue, None{}, +preferences, +radio}:
       do IO<Sound>:
         release_worker(worker)
-        sound_select(Controls.advance_queue(queue), 0, False{}, None{}, Sound{state, None{}, track, queue, None{}, preferences, radio})
+        sound_select(Queue.advance_queue(queue), 0, False{}, None{}, Sound{state, None{}, track, queue, None{}, preferences, radio})
     case _ _ _:
       finish_terminal(Playback.terminal_report(report), sound)
 
@@ -303,7 +304,7 @@ def sound_receive(result: Poll<&1, &1, Maybe<&1, Playback.Report>, Unit>, +sound
     case _ _:
       sync_settings(sound)
 
-def radio_resume(+queue: Controls.Queue, sound: Sound) -> IO(Sound):
+def radio_resume(+queue: Queue.Queue, sound: Sound) -> IO(Sound):
   match sound:
     case Sound{_, None{}, _, _, None{}, _, _}:
       sound_select(queue, 0, False{}, None{}, sound)

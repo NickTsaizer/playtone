@@ -3,6 +3,7 @@ import ../../application/playback_coordinator.bend as PlaybackCoordinator
 import ../../artwork.bend as Artwork
 import ../../catalog.bend as Catalog
 import ../../controls.bend as Controls
+import ../../queue.bend as Queue
 import ../../history.bend as History
 import ../../library.bend as Library
 import ../../library_menu.bend as Menu
@@ -158,7 +159,7 @@ def sound_bar(sound: PlaybackCoordinator.Sound, db: Library.Library) -> Panel.Ba
   match sound:
     case PlaybackCoordinator.Sound{Playback.State{generation, +phase}, worker, PlaybackCoordinator.TrackView{+track, start, frames, +total, _, _}, queue, +pending, PlaybackCoordinator.SoundPrefs{Playback.Settings{paused, volume}, _}, _}:
       +position = Controls.within(total, requested_elapsed(track, pending, Controls.elapsed(start, frames)))
-      Panel.Bar{track, generation, liked(track, db), seek_enabled(phase, worker, pending, total), position, total, volume, play_face(phase, pending, paused, Controls.queue_shuffled(queue))}
+      Panel.Bar{track, generation, liked(track, db), seek_enabled(phase, worker, pending, total), position, total, volume, play_face(phase, pending, paused, Queue.queue_shuffled(queue))}
 
 def sound_notice(sound: PlaybackCoordinator.Sound) -> String:
   match sound:

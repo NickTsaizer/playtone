@@ -1,7 +1,8 @@
 import Base
 import ../history.bend as History
+import ../catalog.bend as Catalog
 import ../library.bend as Library
-import ../controls.bend as Controls
+import ../queue.bend as Queue
 import ../ytmusic.bend as Music
 import ../selection.bend as Selection
 
@@ -13,12 +14,17 @@ type Intent is Data:
 def current_page(trail: History.Trail, db: Library.Library) -> History.Page:
   History.materialize(History.current(trail), db)
 
-def queue_of(page: History.Page) -> Controls.Queue:
+def queue_from_projection(projection: List<&2, Music.Track> & Nat) -> Queue.Queue:
+  match projection:
+    case (tracks, selected):
+      Queue.create(tracks, selected)
+
+def queue_of(page: History.Page) -> Queue.Queue:
   match page:
     case History.Page{_, History.Found{items, index, _, _, _}}:
-      Controls.capture(items, index)
+      queue_from_projection(Catalog.songs_and_index(index, items))
     case _:
-      Controls.Queue{[], 0n}
+      Queue.Queue{[], 0n}
 
 def navigate(intent: Maybe<&2, Intent>, trail: History.Trail, visible: Nat, db: Library.Library) -> History.Trail:
   match intent:

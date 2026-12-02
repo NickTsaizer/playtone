@@ -1,6 +1,5 @@
 import Base
 import ../catalog.bend as Catalog
-import ../controls.bend as Controls
 import ../history.bend as History
 import ../track_group.bend as Groups
 import ../radio_queue.bend as RadioQueue
@@ -87,7 +86,7 @@ def refill(ready: Bool, state: State) -> IO(State):
 def apply_result(result: Catalog.Search, state: State) -> State & Update:
   match result state:
     case Catalog.PlaylistRows{items, _, notice, +sources, +blocked} State{_, _, +seen, +family, _, _, _}:
-      +tracks = RadioQueue.novel(Controls.songs(items), blocked, seen)
+      +tracks = RadioQueue.novel(Catalog.songs(items), blocked, seen)
       +next_seen = RadioQueue.remember(tracks, seen)
       (State{sources, blocked, next_seen, family, None{}, False{}, notice}, Candidates{tracks})
     case Catalog.SearchFailed{cause} State{+sources, +blocked, +seen, +family, _, _, _}:

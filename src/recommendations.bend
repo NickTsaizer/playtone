@@ -1,6 +1,6 @@
 import Base
 import ./catalog.bend as Catalog
-import ./controls.bend as Controls
+import ./queue.bend as Queue
 import ./library.bend as Library
 import ./track_group.bend as Groups
 import ./ytmusic.bend as Music
@@ -87,15 +87,15 @@ def interleave(+sources: List<&2, List<&2, Music.Track>>) -> List<&2, Music.Trac
 def radio_candidates(group: Groups.TrackGroup, source_pages: List<&2, List<&2, Music.Track>>) -> List<&2, Music.Track>:
   unique(without_group(interleave(source_pages), group))
 
-def queue_tracks(items: List<&2, Controls.QueueEntry>) -> List<&2, Music.Track>:
+def queue_tracks(items: List<&2, Queue.QueueEntry>) -> List<&2, Music.Track>:
   match items:
     case Nil{}:
       []
-    case Controls.QueueEntry{track, _, _} <> rest:
+    case Queue.QueueEntry{track, _, _} <> rest:
       track <> queue_tracks(rest)
 
 def shuffled_tracks(items: List<&2, Music.Track>, seed: U32) -> List<&2, Music.Track>:
-  queue_tracks(Controls.shuffled_entries(Controls.queue_entries(unique(items), 0), seed))
+  queue_tracks(Queue.shuffled_entries(Queue.queue_entries(unique(items), 0), seed))
 
 def tag_smart_shuffle(+original: List<&2, Music.Track>, items: List<&2, Music.Track>) -> List<&2, +Sigma<Music.Track, _ => Bool>>:
   match items:
@@ -107,10 +107,10 @@ def tag_smart_shuffle(+original: List<&2, Music.Track>, items: List<&2, Music.Tr
 
 def smart_shuffle(+group: Groups.TrackGroup, suggestions: List<&2, Music.Track>, +seed: U32) -> List<&2, +Sigma<Music.Track, _ => Bool>>:
   +original = unique(Groups.tracks(unique_group(group)))
-  +eligible = shuffled_tracks(unique(without_group(suggestions, unique_group(group))), Controls.random_next(seed))
+  +eligible = shuffled_tracks(unique(without_group(suggestions, unique_group(group))), Queue.random_next(seed))
   +recommendations = List.take(&2, Music.Track, eligible, Nat.min(List.length(&2, Music.Track, original), List.length(&2, Music.Track, eligible)))
   +combined = List.append(&2, Music.Track, original, recommendations)
-  +mixed = shuffled_tracks(combined, Controls.random_next(Controls.random_next(seed)))
+  +mixed = shuffled_tracks(combined, Queue.random_next(Queue.random_next(seed)))
   tag_smart_shuffle(original, mixed)
 
 def queue_item_tracks(items: List<&2, +Sigma<Music.Track, _ => Bool>>) -> List<&2, Music.Track>:

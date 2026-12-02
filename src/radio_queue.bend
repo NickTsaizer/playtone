@@ -1,6 +1,6 @@
 import Base
 import ./catalog.bend as Catalog
-import ./controls.bend as Controls
+import ./queue.bend as Queue
 import ./library.bend as Library
 import ./recommendations.bend as Recs
 import ./ytmusic.bend as Music
@@ -51,19 +51,19 @@ def novel(items: List<&2, Music.Track>, +blocked: List<&2, Music.TrackId>, +seen
 def remember(+items: List<&2, Music.Track>, seen: List<&2, Music.TrackId>) -> List<&2, Music.TrackId>:
   List.take(&2, Music.TrackId, List.append(&2, Music.TrackId, List.reverse(&2, Music.TrackId, Recs.track_ids(items)), seen), 512n)
 
-def waiting(queue: Controls.Queue) -> Nat:
+def waiting(queue: Queue.Queue) -> Nat:
   match queue:
-    case Controls.Queue{items, current}:
-      Nat.sub(List.length(&2, Controls.QueueEntry, items), 1n+current)
+    case Queue.Queue{items, current}:
+      Nat.sub(List.length(&2, Queue.QueueEntry, items), 1n+current)
 
-def append(queue: Controls.Queue, tracks: List<&2, Music.Track>) -> Controls.Queue:
+def append(queue: Queue.Queue, tracks: List<&2, Music.Track>) -> Queue.Queue:
   match queue:
-    case Controls.Queue{items, +current}:
+    case Queue.Queue{items, +current}:
       +prune = Nat.sub(current, 16n)
-      +kept = List.drop(&2, Controls.QueueEntry, items, prune)
-      +next = List.length(&2, Controls.QueueEntry, kept)
-      +added = Controls.queue_entries(List.take(&2, Music.Track, tracks, Nat.sub(64n, next)), U32.from_nat(next))
-      Controls.Queue{List.append(&2, Controls.QueueEntry, kept, added), Nat.sub(current, prune)}
+      +kept = List.drop(&2, Queue.QueueEntry, items, prune)
+      +next = List.length(&2, Queue.QueueEntry, kept)
+      +added = Queue.queue_entries(List.take(&2, Music.Track, tracks, Nat.sub(64n, next)), U32.from_nat(next))
+      Queue.Queue{List.append(&2, Queue.QueueEntry, kept, added), Nat.sub(current, prune)}
 
 def token_seen(tokens: List<&2, String>, +token: String) -> Bool:
   match tokens:
@@ -123,7 +123,7 @@ def next_source(next: Maybe<&2, Catalog.Continuation>, source: Source, stream: S
 def accept(source: Source, stream: Stream, result: Catalog.Search) -> Stream & List<&2, Music.Track>:
   match source stream result:
     case source_value Stream{ready, +blocked, +seen, stalled, notice} Catalog.PlaylistRows{items, next, _, _, _}:
-      +tracks = List.take(&2, Music.Track, novel(Controls.songs(items), blocked, seen), 32n)
+      +tracks = List.take(&2, Music.Track, novel(Catalog.songs(items), blocked, seen), 32n)
       (next_source(next, source_value, Stream{ready, blocked, remember(tracks, seen), stalled, notice}, Nat.is_eq(List.length(&2, Music.Track, tracks), 0n)), tracks)
     case source_value stream_value Catalog.SearchFailed{cause}:
       (failed(source_value, stream_value, cause), [])

@@ -2,6 +2,7 @@ import Base
 import ./app_menu.bend as App
 import ./catalog.bend as Catalog
 import ./controls.bend as Controls
+import ./queue.bend as Queue
 import ./errors.bend as Errors
 import ./frame.bend as Frame
 import ./history.bend as History
@@ -179,7 +180,7 @@ def activation(action: Catalog.Action, lease: Tty.Lease, +size: Layout.Viewport,
     case Catalog.PlaySong{track}:
       do IO<TuiState.Outcome>:
         +page : History.Page = current_page(browser)
-        queue : Controls.Queue = Navigation.queue_of(page)
+        queue : Queue.Queue = Navigation.queue_of(page)
         radio : Maybe<&2, RadioCoordinator.State> = radio_state_for_lookup(page, lookup)
         radio_handle : Maybe<&2, RadioCoordinator.Handle> <- RadioCoordinator.store_state(radio)
         changed : PlaybackCoordinator.Sound <- PlaybackCoordinator.sound_request(PlaybackCoordinator.PlayRequest{track, queue, 0, False{}, None{}}, PlaybackCoordinator.sound_with_radio(sound, radio_handle))
@@ -1060,7 +1061,7 @@ def start(open: Result<&2, &1, String, Tty.Lease>, menu: Menu.Menu, family: Cata
     case Done{lease}:
       do IO<Unit>:
         lookup : CatalogService.State <- CatalogService.initial(family)
-        sound : PlaybackCoordinator.Sound = PlaybackCoordinator.Sound{Playback.State{0n, Playback.Idle{}}, None{}, PlaybackCoordinator.TrackView{None{}, 0, 0, None{}, None{}, ""}, Controls.Queue{[], 0n}, None{}, PlaybackCoordinator.SoundPrefs{Playback.Settings{False{}, 70}, 70}, None{}}
+        sound : PlaybackCoordinator.Sound = PlaybackCoordinator.Sound{Playback.State{0n, Playback.Idle{}}, None{}, PlaybackCoordinator.TrackView{None{}, 0, 0, None{}, None{}, ""}, Queue.Queue{[], 0n}, None{}, PlaybackCoordinator.SoundPrefs{Playback.Settings{False{}, 70}, 70}, None{}}
         loop(10000000n, TuiState.Continue{TuiState.Session{lease, Layout.viewport(0n, 0n), 0n, None{}, Keys.Ground{}, TuiState.Browser{History.initial(), None{}, "", menu}, lookup, sound}})
 
 def loaded(result: Result<&2, &2, String, Library.Library>, directory: String) -> IO(Unit):

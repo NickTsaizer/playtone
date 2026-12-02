@@ -1,7 +1,6 @@
 import Base
 import ./catalog.bend as Catalog
 import ./catalog_io.bend as CatalogIO
-import ./controls.bend as Controls
 import ./history.bend as History
 import ./ytmusic.bend as Music
 
@@ -28,7 +27,7 @@ def next_page(repeated: Bool, fits: Bool, next: Maybe<&2, Catalog.Continuation>,
 def page_result(result: Catalog.Search, seen: List<&2, String>, tracks: List<&2, Music.Track>, family: Catalog.AddressFamily) -> Scan:
   match result:
     case Catalog.PlaylistRows{rows, +next, _, _, _}:
-      +all = List.append(&2, Music.Track, List.reverse(&2, Music.Track, Controls.songs(rows)), tracks)
+      +all = List.append(&2, Music.Track, List.reverse(&2, Music.Track, Catalog.songs(rows)), tracks)
       next_page(History.repeated(next, seen), Nat.is_le(List.length(&2, Music.Track, all), 4096n), next, all, family)
     case Catalog.SearchFailed{cause}:
       Rejected{cause, family}

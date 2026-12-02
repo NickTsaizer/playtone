@@ -1,6 +1,6 @@
 import Base
 import ../src/radio_queue.bend as RadioQueue
-import ../src/controls.bend as Controls
+import ../src/queue.bend as Queue
 import ../src/ytmusic.bend as Music
 
 
@@ -31,24 +31,24 @@ def verify_novel() -> IO(Unit):
     +remembered : List<&2, Music.TrackId> = RadioQueue.remember(fresh, seen)
     expect(Nat.is_eq(List.length(&2, Music.TrackId, remembered), 3n), "Radio did not remember newly accepted tracks.")
 
-def queue_current(queue: Controls.Queue) -> Maybe<&2, Music.Track>:
-  Controls.queue_current(queue)
+def queue_current(queue: Queue.Queue) -> Maybe<&2, Music.Track>:
+  Queue.queue_current(queue)
 
-def current_id(queue: Controls.Queue) -> String:
+def current_id(queue: Queue.Queue) -> String:
   match queue:
-    case Controls.Queue{Controls.QueueEntry{Music.Track{Music.TrackId{id}, _, _, _, _, _}, _, _} <> _, _}:
+    case Queue.Queue{Queue.QueueEntry{Music.Track{Music.TrackId{id}, _, _, _, _, _}, _, _} <> _, _}:
       id
     case _:
       ""
 
-def verify_queue_shape(queue: Controls.Queue) -> IO(Unit):
+def verify_queue_shape(queue: Queue.Queue) -> IO(Unit):
   match queue:
-    case Controls.Queue{items, current}:
+    case Queue.Queue{items, current}:
       do IO<Unit>:
         expect(Nat.is_eq(current, 0n), "Radio refill moved the current queue cursor.")
-        expect(Nat.is_eq(List.length(&2, Controls.QueueEntry, items), 4n), "Radio refill lost an existing or newly fetched track.")
+        expect(Nat.is_eq(List.length(&2, Queue.QueueEntry, items), 4n), "Radio refill lost an existing or newly fetched track.")
 
-def verify_extended(+queue: Controls.Queue) -> IO(Unit):
+def verify_extended(+queue: Queue.Queue) -> IO(Unit):
   do IO<Unit>:
     verify_queue_shape(queue)
     expect(Nat.is_eq(RadioQueue.waiting(queue), 3n), "Radio refill calculated the remaining queue incorrectly.")
@@ -59,8 +59,8 @@ def verify_append() -> IO(Unit):
   +second : Music.Track = track("BBBBBBBBBBB")
   +third : Music.Track = track("CCCCCCCCCCC")
   +fourth : Music.Track = track("DDDDDDDDDDD")
-  +queue : Controls.Queue = Controls.Queue{
-    [Controls.QueueEntry{first, 0, False{}}, Controls.QueueEntry{second, 1, False{}}], 0n}
+  +queue : Queue.Queue = Queue.Queue{
+    [Queue.QueueEntry{first, 0, False{}}, Queue.QueueEntry{second, 1, False{}}], 0n}
   verify_extended(RadioQueue.append(queue, [third, fourth]))
 
 def main() -> IO(Unit):

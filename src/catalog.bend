@@ -16,6 +16,47 @@ type Entry is Data:
   Artist{id: ArtistId, title: String, description: String, cover: Maybe<&2, String>}
   Playlist{id: PlaylistId, title: String, description: String, cover: Maybe<&2, String>}
 
+def songs(items: List<&2, Entry>) -> List<&2, Music.Track>:
+  match items:
+    case Nil{}:
+      []
+    case Song{track} <> rest:
+      track <> songs(rest)
+    case _ <> rest:
+      songs(rest)
+
+def songs_before(index: Nat, items: List<&2, Entry>) -> Nat:
+  match index items:
+    case 1n+left Song{_} <> rest:
+      1n+songs_before(left, rest)
+    case 1n+left _ <> rest:
+      songs_before(left, rest)
+    case _ _:
+      0n
+
+def prepend_song(track: Music.Track, tail: List<&2, Music.Track> & Nat) -> List<&2, Music.Track> & Nat:
+  match tail:
+    case (tracks, index):
+      (track <> tracks, index)
+
+def songs_and_index.remaining(remaining: Nat, +selected: Nat, items: List<&2, Entry>) -> List<&2, Music.Track> & Nat:
+  match remaining items:
+    case 0n Nil{}:
+      ([], selected)
+    case 0n Song{track} <> +rest:
+      prepend_song(track, songs_and_index.remaining(0n, selected, rest))
+    case 0n _ <> +rest:
+      songs_and_index.remaining(0n, selected, rest)
+    case 1n+left Nil{}:
+      ([], selected)
+    case 1n+left Song{track} <> +rest:
+      prepend_song(track, songs_and_index.remaining(left, 1n+selected, rest))
+    case 1n+left _ <> +rest:
+      songs_and_index.remaining(left, selected, rest)
+
+def songs_and_index(index: Nat, items: List<&2, Entry>) -> List<&2, Music.Track> & Nat:
+  songs_and_index.remaining(index, 0n, items)
+
 type Continuation is Data:
   Continuation{token: String}
 
