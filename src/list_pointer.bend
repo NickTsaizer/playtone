@@ -51,7 +51,7 @@ def row_regions(compact_menu: Bool, spills: Bool, +left: Nat, +center: Nat, +top
 
 def regions(layout: Layout.Frame, view: ViewModel.View, status: String) -> List<&2, Mouse.Region>:
   match layout view:
-    case Layout.Frame{+width, _, Layout.Columns{+left, center, _}, Layout.Rows{top, +content, _}} ViewModel.View{header, _, +items, _, first, notice, _, +menu, _}:
+    case Layout.Frame{+width, _, Layout.Columns{+left, center, _}, Layout.Rows{top, +content, _}} ViewModel.View{header, _, +items, _, first, notice, _, +menu, _, _, _}:
       spills = Bool.not(String.is_empty(View.message_overflow(View.top_columns(width), View.message_for(menu, notice, status))))
       List.append(&2, Mouse.Region, View.header_regions(width, header),
         row_regions(View.narrow_menu(left, menu), spills, left, center, top, content, menu, Rows.visible(items, first, Nat.sub(content, 1n)), items))

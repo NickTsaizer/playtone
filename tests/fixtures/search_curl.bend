@@ -76,7 +76,7 @@ def tab_rows(items: String) -> String:
   "{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"contents\":[" ++ items ++ "]}}]}}}}"
 
 def artist_tab_rows(items: String) -> String:
-  "{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"title\":{\"runs\":[{\"text\":\"Top songs\"}]},\"contents\":[" ++ items ++ "]}}]}}}}"
+  "{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicShelfRenderer\":{\"title\":{\"runs\":[{\"text\":\"Top songs\"}]},\"contents\":[" ++ items ++ "],\"bottomEndpoint\":{\"browseEndpoint\":{\"browseId\":\"VLOLAK5uy_artist_fixture\",\"params\":\"ggMCCAI%3D\"}}}}]}}}}"
 
 def tui_rows(items: String) -> IO(Unit):
   IO.print("{\"contents\":{\"tabbedSearchResultsRenderer\":{\"tabs\":[" ++ tab_rows(items) ++ "]}}}")
@@ -156,6 +156,13 @@ def append_begin() -> String:
 def append_end() -> String:
   "]}}]}"
 
+def artist_songs(params_ok: Bool) -> IO(Unit):
+  match params_ok:
+    case True{}:
+      IO.print("{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[{\"tabRenderer\":{\"content\":{\"sectionListRenderer\":{\"contents\":[{\"musicPlaylistShelfRenderer\":{\"contents\":[" ++ tui_song("ARTISTS0001", "Artist First Song") ++ "," ++ marker("artist-songs-next") ++ "]}}]}}}}]}}}")
+    case False{}:
+      fail(99, "Artist songs request lost its browse parameters.")
+
 def fill_window() -> IO(Unit):
   do IO<Unit>:
     IO.print(append_begin() ++ tui_song("PLFILL00002", "Second Loaded Track") ++ "," ++ tui_song("PLFILL00003", "Third Loaded Track") ++ "," ++ tui_song("PLFILL00004", "Wheel Anchor") ++ ",")
@@ -205,6 +212,22 @@ def ipv6_probe() -> IO(Unit):
     mode : Result<&1, &1, U32 & String, String> <- IO.get_env("PLAYTONE_TEST_IPV6")
     ipv6_probe_reply(mode)
 
+def browse_fallback(ipv4: Bool) -> IO(Unit):
+  match ipv4:
+    case True{}:
+      IO.print(playlist_begin() ++ tui_song("PLTRACK1234", "IPv4 Browse Song") ++ "," ++ marker("after-browse") ++ playlist_end())
+    case False{}:
+      IO.print(playlist_begin() ++ playlist_end())
+
+def radio_fallback(ipv4: Bool, seed: Bool) -> IO(Unit):
+  match ipv4 seed:
+    case False{} True{}:
+      IO.print("{\"continuationContents\":{\"playlistPanelContinuation\":{\"contents\":[]}}}")
+    case True{} True{}:
+      IO.print("{\"continuationContents\":{\"playlistPanelContinuation\":{\"contents\":[{\"playlistPanelVideoRenderer\":{\"videoId\":\"LMNOPQRSTUV\",\"title\":{\"runs\":[{\"text\":\"IPv4 Radio Song\"}]}}}],\"continuations\":[{\"nextRadioContinuationData\":{\"continuation\":\"radio-next\"}}]}}}")
+    case _ _:
+      fail(99, "Radio changed the seed or its playlist ID.")
+
 def respond(valid: Bool, browse: Bool, fixture: String, ipv4: Bool, +request: String) -> IO(Unit):
   match valid browse fixture ipv4:
     case True{} False{} "music" False{}:
@@ -213,8 +236,18 @@ def respond(valid: Bool, browse: Bool, fixture: String, ipv4: Bool, +request: St
       do IO<Unit>:
         mode : String <- IO.try(String, IO.get_env("PLAYTONE_TEST_COVER_LOOKUP"))
         lookup_result(String.eq(mode, "recover") && String.contains(request, "EgWKAQIIA"))
+    case True{} True{} "browse-fallback" _:
+      browse_fallback(ipv4)
+    case True{} True{} "artist-songs" _:
+      artist_songs(String.contains(request, "\"params\":\"ggMCCAI%3D\""))
+    case True{} True{} "artist-songs-next" _:
+      IO.print(append_begin() ++ tui_song("ARTISTS0002", "Artist Next Song") ++ append_end())
     case True{} True{} _ _:
       browse_reply(String.contains(request, "\"continuation\":\"fill-window\""), String.contains(request, "\"continuation\":\"next-window\""), request)
+    case True{} False{} "empty-ipv6-fails" True{}:
+      fail(22, "curl: (22) The requested URL returned error: 403\nplaytone-http:403")
+    case True{} False{} "empty-ipv6-fails" False{}:
+      empty_catalog_response()
     case True{} False{} "" True{}:
       respond_ipv4(String.contains(request, "\"query\":\"retry-fails\""), String.contains(request, "\"query\":\"ipv4-eof\""), (String.contains(request, "\"query\":\"direct-ipv4\"") || String.contains(request, "\"query\":\"direct-ok\"")), String.contains(request, "\"query\":\"retry-ok\""), String.contains(request, "\"query\":\"http-busy\""), String.contains(request, "\"query\":\"http-denied\""), String.contains(request, "\"query\":\"empty-ipv6\""))
     case True{} False{} "" False{}:
@@ -224,14 +257,25 @@ def respond(valid: Bool, browse: Bool, fixture: String, ipv4: Bool, +request: St
     case False{} _ _ _:
       fail(99, "Curl options changed URL, input, or TLS verification.")
 
-def read_request(pair: File & Result<&1, &1, U32 & String, String>, valid: Bool, browse: Bool, ipv4: Bool) -> IO(Unit):
+def routed(valid: Bool, radio: Bool, browse: Bool, ipv4: Bool, +request: String) -> IO(Unit):
+  match valid radio:
+    case True{} True{}:
+      radio_fallback(ipv4, String.contains(request, "\"videoId\":\"ABCDEFGHIJK\"") && String.contains(request, "\"playlistId\":\"RDAMVMABCDEFGHIJK\""))
+    case _ _:
+      +kind = Bool.pick(String, String.contains(request, "\"query\":\"music\""), "music", fixture_query(String.contains(request, "\"query\":\"tui-fixture\""), String.contains(request, "\"query\":\"tui-oversized\""), String.contains(request, "\"query\":\"tui-paging\"")))
+      +fixture = Bool.pick(String, String.contains(request, "\"browseId\":\"VLPLfallback\""), "browse-fallback",
+        Bool.pick(String, String.contains(request, "\"browseId\":\"VLOLAK5uy_artist_fixture\""), "artist-songs",
+          Bool.pick(String, String.contains(request, "\"continuation\":\"artist-songs-next\""), "artist-songs-next",
+            Bool.pick(String, String.contains(request, "\"query\":\"empty-ipv6-fails\""), "empty-ipv6-fails",
+              Bool.pick(String, String.contains(request, "\"query\":\"First Song Fixture Artist\""), "cover-lookup", kind)))))
+      respond(valid, browse, fixture, ipv4, request)
+
+def read_request(pair: File & Result<&1, &1, U32 & String, String>, valid: Bool, radio: Bool, browse: Bool, ipv4: Bool) -> IO(Unit):
   match pair:
     case (file, Done{+request}):
       do IO<Unit>:
         File.close(file)
-        fixture : String = Bool.pick(String, String.contains(request, "\"query\":\"music\""), "music", fixture_query(String.contains(request, "\"query\":\"tui-fixture\""), String.contains(request, "\"query\":\"tui-oversized\""), String.contains(request, "\"query\":\"tui-paging\"")))
-        +art : Bool = String.contains(request, "\"query\":\"First Song Fixture Artist\"")
-        respond(valid, browse, Bool.pick(String, art, "cover-lookup", fixture), ipv4, request)
+        routed(valid, radio, browse, ipv4, request)
     case (file, Fail{(_, cause)}):
       do IO<Unit>:
         File.close(file)
@@ -239,7 +283,9 @@ def read_request(pair: File & Result<&1, &1, U32 & String, String>, valid: Bool,
 
 def valid_args(+flags: String) -> Bool:
   (String.starts_with(flags, "|--ipv4|") || String.starts_with(flags, "|--ipv6|")) &&
-    (String.ends_with(flags, "|--data-binary|@-|https://music.youtube.com/youtubei/v1/search?prettyPrint=false|") || String.ends_with(flags, "|--data-binary|@-|https://music.youtube.com/youtubei/v1/browse?prettyPrint=false|")) &&
+    (String.ends_with(flags, "|--data-binary|@-|https://music.youtube.com/youtubei/v1/search?prettyPrint=false|") ||
+      String.ends_with(flags, "|--data-binary|@-|https://music.youtube.com/youtubei/v1/browse?prettyPrint=false|") ||
+      String.ends_with(flags, "|--url-query|ctoken=radio-fallback|--url-query|continuation=radio-fallback|--data-binary|@-|https://music.youtube.com/youtubei/v1/next?prettyPrint=false|")) &&
     Bool.not(String.contains(flags, "|--insecure|")) && Bool.not(String.contains(flags, "|-k|"))
 
 def flags_text(args: List<String>) -> String:
@@ -273,7 +319,7 @@ def run_flags(head: Bool, disable: Bool, +flags: String) -> IO(Unit):
       do IO<Unit>:
         stdin : File <- IO.try(File, File.open("/dev/stdin", "r"))
         pair : File & Result<&1, &1, U32 & String, String> <- File.read(stdin, 4096)
-        read_request(pair, disable && valid_args(flags), String.ends_with(flags, "/browse?prettyPrint=false|"), String.starts_with(flags, "|--ipv4|"))
+        read_request(pair, disable && valid_args(flags), String.ends_with(flags, "/next?prettyPrint=false|"), String.ends_with(flags, "/browse?prettyPrint=false|"), String.starts_with(flags, "|--ipv4|"))
 
 def log_closed(pair: File & Result<&1, &1, U32 & String, Unit>) -> IO(Unit):
   (file, result) = pair
@@ -309,10 +355,29 @@ def dispatch(first: String, +flags: String) -> IO(Unit):
     path : Result<&1, &1, U32 & String, String> <- IO.get_env("PLAYTONE_TEST_CURL_LOG")
     dispatch_path(String.contains(flags, "|--connect-timeout|"), first, path, flags)
 
+def fixture_lyrics(first: Bool, second: Bool, flags: String) -> IO(Unit):
+  match first second:
+    case True{} _:
+      IO.print("{\"hasWordSync\":true,\"lyricsfile\":\"version: '1.0'\\nlines:\\n- text: Karaoke spotlight\\n  start_ms: 0\\n  end_ms: 9000\\n  words:\\n  - {text: 'Karaoke ', start_ms: 0, end_ms: 2700}\\n  - {text: spotlight, start_ms: 3000, end_ms: 9000}\\n- {text: First fixture chorus, start_ms: 10200}\",\"syncedLyrics\":\"[00:00.00] Ignored legacy verse\",\"plainLyrics\":\"Unused first plain\"}")
+    case _ True{}:
+      IO.print("{\"syncedLyrics\":null,\"plainLyrics\":\"Second fixture verse\\nSecond fixture chorus\"}")
+    case _ _:
+      fail(99, "Unexpected LRCLIB lookup: " ++ flags)
+
+def lyrics_url(name: String) -> String:
+  "|-f|-A|playtone (https://lrclib.net/)|https://lrclib.net/api/get?track_name=" ++ name ++ "&artist_name=Fixture%20Artist&album_name=Fixture%20LP&duration=185|"
+
+def dispatch_service(lyrics: Bool, first: String, +flags: String) -> IO(Unit):
+  match lyrics:
+    case True{}:
+      fixture_lyrics(String.eq(flags, lyrics_url("First%20Song")), String.eq(flags, lyrics_url("Second%20Song")), flags)
+    case False{}:
+      dispatch(first, flags)
+
 def run(args: List<String>) -> IO(Unit):
   match args:
-    case _ <> first <> rest:
-      dispatch(first, "|" ++ flags_text(rest))
+    case _ <> +first <> rest:
+      dispatch_service(String.eq(first, "-s"), first, "|" ++ flags_text(rest))
     case _:
       fail(99, "Expected curl arguments.")
 

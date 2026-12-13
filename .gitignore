@@ -1,0 +1,15 @@
+build/
+.pi/
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.log
+*.pem
+*.key
+*.p12
+id_rsa*
+id_ed25519*
+*~
+*.swp
+.DS_Store

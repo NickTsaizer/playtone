@@ -1,6 +1,7 @@
 import Base
 import ./src/app_menu.bend as AppMenu
 import ./src/list_pointer.bend as ListPointer
+import ./src/presentation/tui/view_model.bend as ViewModel
 import ./src/palette.bend as Palette
 import ./src/unicode_width.bend as UnicodeWidth
 import ./src/drift_import.bend as Drift
@@ -27,9 +28,13 @@ import ./src/selection.bend as Selection
 import ./src/history.bend as History
 import ./src/duration.bend as Duration
 import ./src/controls.bend as Controls
+import ./src/queue.bend as Queue
 import ./src/player_panel.bend as Panel
 import ./src/tui_view.bend as View
 import ./src/terminal.bend as Terminal
+import ./src/recommendations.bend as Recs
+import ./src/application/recommendation_sampler.bend as Sampler
+import ./src/presentation/tui/dashboard.bend as Dash
 
 law wide_cover_uses_entire_details_column:
   {Artwork.slot(Layout.Frame{106n, 35n, Layout.Columns{19n, 59n, 28n}, Layout.Rows{1n, 29n, 5n}}) == Artwork.Slot{2n, 79n, 28n, 14n, False{}} : Artwork.Slot}
@@ -40,7 +45,7 @@ law narrow_window_has_no_cover:
 law cover_and_placeholder_keep_metadata_on_same_row:
   for item: Maybe<&2, Catalog.Entry>
   for background: String
-  {View.detail_row(28n, 14n, View.Details{item, 14n, True{}, background, False{}}) == View.detail_row(28n, 14n, View.Details{item, 14n, False{}, background, False{}}) : String}
+  {View.detail_row(28n, 14n, View.Details{item, 14n, True{}, background, False{}, ViewModel.LyricsOff{}}) == View.detail_row(28n, 14n, View.Details{item, 14n, False{}, background, False{}, ViewModel.LyricsOff{}}) : String}
 
 law kitty_takes_priority_over_sixel:
   {Artwork.request(Artwork.Probe{True{}, True{}, 16, Some{Artwork.Pixels{10n, 20n}}}, 1000, Artwork.Slot{2n, 79n, 28n, 14n, False{}}, Some{Artwork.Source{"ABCDEFGHIJK", ""}}) == Some{Artwork.Spec{Artwork.Source{"ABCDEFGHIJK", ""}, 1000, 280, 280, 28n, 14n, 0, 0}} : Maybe<&2, Artwork.Spec>}
@@ -123,27 +128,10 @@ law duration_rejects_seconds_outside_minute:
 law duration_keeps_hour_fields:
   {Duration.parse("1:02:03") == Some{3723} : Maybe<&2, U32>}
 
-law back_then_forward_restores_entire_entry:
-  for previous: History.Page
-  for current: History.Page
-  for older: List<&2, History.Page>
-  for later: List<&2, History.Page>
-  {History.forward(History.back(History.Trail{previous <> older, current, later})) == History.Trail{previous <> older, current, later} : History.Trail}
-
-law new_page_retires_forward_branch:
-  for current: History.Page
-  for future: List<&2, History.Page>
-  for next: History.Page
-  {History.push(History.Trail{[], current, future}, next) == History.Trail{[current], next, []} : History.Trail}
-
 law search_reply_cannot_change_page_with_wrong_ticket:
   for query: String
   for answer: Catalog.Search
-  {History.resolve(History.Trail{[], History.Page{History.SearchPage{query}, History.Awaiting{1n}}, []}, 2n, answer) == History.Trail{[], History.Page{History.SearchPage{query}, History.Awaiting{1n}}, []} : History.Trail}
-
-law search_reply_does_not_select_page_in_forward_history:
-  for query: String
-  {History.current(History.resolve(History.Trail{[], History.Page{History.StartPage{}, History.Welcome{}}, [History.Page{History.SearchPage{query}, History.Awaiting{1n}}]}, 1n, Catalog.Rows{[]})) == History.Page{History.StartPage{}, History.Welcome{}} : History.Page}
+  {History.receive_page(History.Page{History.SearchPage{query}, History.Awaiting{1n}}, 2n, answer) == History.Page{History.SearchPage{query}, History.Awaiting{1n}} : History.Page}
 
 law unchanged_row_emits_no_output:
   {Frame.diff_rows(1n, ["same"], ["same"]) == "" : String}
@@ -177,7 +165,7 @@ law playlist_reply_with_wrong_ticket_keeps_visible_rows:
   for items: List<&2, Catalog.Entry>
   for next: Catalog.Continuation
   for answer: Catalog.Search
-  {History.receive_page(History.Page{History.BrowsePage{"Playlist"}, History.Found{items, 0n, 3n, "", History.Fetching{next, [], 1n}}}, 2n, answer) == History.Page{History.BrowsePage{"Playlist"}, History.Found{items, 0n, 3n, "", History.Fetching{next, [], 1n}}} : History.Page}
+  {History.receive_page(History.Page{History.BrowsePage{"Playlist"}, History.Found{items, 0n, 3n, "", History.Fetching{next, [], 1n, [], [], []}}}, 2n, answer) == History.Page{History.BrowsePage{"Playlist"}, History.Found{items, 0n, 3n, "", History.Fetching{next, [], 1n, [], [], []}}} : History.Page}
 
 law stty_size_reads_height_before_width:
   {Layout.stty_viewport("35 106\n") == Some{Layout.Viewport{106n, 35n, 0n}} : Maybe<&2, Layout.Viewport>}
@@ -323,6 +311,24 @@ law successful_decode_without_pcm_is_not_playback:
 law successful_decode_with_pcm_ends_playback:
   {Playback.end_report(True{}) == Playback.Ended{} : Playback.Report}
 
+law repeat_off_cycles_to_all:
+  {Playback.cycle_repeat(Playback.Off{}) == Playback.All{} : Playback.Repeat}
+
+law repeat_all_cycles_to_one:
+  {Playback.cycle_repeat(Playback.All{}) == Playback.One{} : Playback.Repeat}
+
+law repeat_one_cycles_to_off:
+  {Playback.cycle_repeat(Playback.One{}) == Playback.Off{} : Playback.Repeat}
+
+law repeat_off_is_not_active:
+  {Playback.repeat_active(Playback.Off{}) == False{} : Bool}
+
+law repeat_all_is_active:
+  {Playback.repeat_active(Playback.All{}) == True{} : Bool}
+
+law repeat_one_is_active:
+  {Playback.repeat_active(Playback.One{}) == True{} : Bool}
+
 law json_empty_path_is_identity:
   for item: Json.Value
   {Json.path([], item) == item : Json.Value}
@@ -348,9 +354,10 @@ law no_search_results_is_distinct_from_provider_failure:
   {Catalog.catalog(Json.Array{[]}, Catalog.SearchSongs{"test"}) == Catalog.Rows{[]} : Catalog.Search}
 
 law successful_startup_probe_prefers_ipv6:
-  for out: String
-  for err: String
-  {Catalog.probe_family(Done{(0, (out, err))}) == Catalog.Ipv6{} : Catalog.AddressFamily}
+  {Catalog.probe_family(Done{(0, ("musicResponsiveListItemRenderer", ""))}) == Catalog.Ipv6{} : Catalog.AddressFamily}
+
+law empty_startup_probe_uses_ipv4:
+  {Catalog.probe_family(Done{(0, ("{\"contents\":{}}", ""))}) == Catalog.Ipv4{} : Catalog.AddressFamily}
 
 law unavailable_ipv6_uses_ipv4:
   for code: U32
@@ -532,28 +539,28 @@ law unknown_duration_has_no_progress_cells:
 
 law first_track_has_no_previous:
   for rewind: Bool
-  {Controls.derive(rewind, False{}, 0n, 3n) == 0n : Nat}
+  {Queue.derive(rewind, False{}, 0n, 3n) == 0n : Nat}
 
 law previous_replays_current_track_after_three_seconds:
-  {Controls.step_target(1n, 3n, False{}, 3000) == 1n : Nat}
+  {Queue.step_target(1n, 3n, False{}, 3000) == 1n : Nat}
 
 law next_at_last_track_stays:
   for rewind: Bool
-  {Controls.derive(rewind, True{}, 2n, 3n) == 2n : Nat}
+  {Queue.derive(rewind, True{}, 2n, 3n) == 2n : Nat}
 
 law progress_is_not_a_worker_release:
   for frames: U32
-  {Playback.terminal_report(Playback.Progress{frames}) == False{} : Bool}
+  {Playback.terminal_report(Playback.Progress{frames, frames}) == False{} : Bool}
 
 law cancelled_worker_cannot_advance_playhead:
   for frames: U32
-  {Playback.report_target(Playback.State{2n, Playback.Idle{}}, 1n, Playback.Progress{frames}) == Playback.Stale{} : Playback.ReportTarget}
+  {Playback.report_target(Playback.State{2n, Playback.Idle{}}, 1n, Playback.Progress{frames, frames}) == Playback.Stale{} : Playback.ReportTarget}
 
 law non_song_rows_do_not_advance_queue_index:
   for id: Catalog.ArtistId
   for title: String
   for track: Music.Track
-  {Controls.capture([Catalog.Artist{id, title, "", None{}}, Catalog.Song{track}], 1n) == Controls.Queue{[track], 0n} : Controls.Queue}
+  {Catalog.songs_and_index(1n, [Catalog.Artist{id, title, "", None{}}, Catalog.Song{track}]) == ([track], 0n) : List<&2, Music.Track> & Nat}
 
 
 law audio_refill_never_runs_above_high_water:
@@ -784,3 +791,87 @@ law pointer_padding_keeps_owning_result_index:
 
 law pointer_menu_region_targets_library_row:
   {ListPointer.menu_region(Some{3n}, Mouse.Span{1n, 5n, 12n}, []) == [Mouse.Region{Mouse.LibraryRow{3n}, Mouse.Span{1n, 5n, 12n}, Mouse.Button{}}] : List<&2, Mouse.Region>}
+
+law smart_epoch_prime_is_ascii_safe:
+  {Queue.find_prime(6n) == 7n : Nat}
+
+law smart_epoch_identity_value:
+  {Queue.epoch_value(1, 0, 7n, 3n) == 3n : Nat}
+
+law smart_remaining_positions_stay_ascending:
+  {Queue.ascending_remaining(5n, [1n, 3n]) == [0n, 2n, 4n] : List<&2, Nat>}
+
+law smart_next_unplayed_skips_played_head:
+  {Queue.next_unplayed_after([0n, 1n], 0n, 5n) == Some{2n} : Maybe<&2, Nat>}
+
+law sampler_fetch_waits_for_cooldown:
+  {Sampler.fetch_due(2000n, 1000n) == False{} : Bool}
+
+law sampler_fetch_due_after_cooldown:
+  {Sampler.fetch_due(2500n, 1000n) == True{} : Bool}
+
+law sampler_first_fetch_is_due_immediately:
+  {Sampler.fetch_due(999n, 0n) == True{} : Bool}
+
+law sampler_take_head_returns_buffer_head:
+  {Sampler.take_head([Sampler.Buffer{Music.TrackId{"SEEDSEED001"}, [Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "Alpha", None{}, None{}, None{}}, Music.Track{Music.TrackId{"LMNOPQRSTUVWXYZ"}, "Two", "Beta", None{}, None{}, None{}}], None{}, [], False{}, False{}}], 0n) == ([Sampler.Buffer{Music.TrackId{"SEEDSEED001"}, [Music.Track{Music.TrackId{"LMNOPQRSTUVWXYZ"}, "Two", "Beta", None{}, None{}, None{}}], None{}, [], False{}, False{}}], Some{Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "Alpha", None{}, None{}, None{}}}) : +Sigma<List<&2, Sampler.Buffer>, _ => Maybe<&2, Music.Track>>}
+
+law sampler_take_head_empty_buffer_yields_none:
+  {Sampler.take_head([Sampler.Buffer{Music.TrackId{"SEEDSEED001"}, [], None{}, [], False{}, False{}}], 0n) == ([Sampler.Buffer{Music.TrackId{"SEEDSEED001"}, [], None{}, [], False{}, False{}}], None{}) : +Sigma<List<&2, Sampler.Buffer>, _ => Maybe<&2, Music.Track>>}
+
+law dashboard_clamp_never_passes_right_edge:
+  {Dash.clamp_start(True{}, 80n, 10n, 75n) == 70n : Nat}
+
+law dashboard_clamp_keeps_inside_start:
+  {Dash.clamp_start(True{}, 80n, 10n, 5n) == 5n : Nat}
+
+law dashboard_centered_start_hugs_middle:
+  {Dash.centered_start(80n, 10n) == 35n : Nat}
+
+law dashboard_centered_start_clips_oversize_text:
+  {Dash.centered_start(10n, 20n) == 0n : Nat}
+
+law dashboard_depth_of_one_is_zero:
+  {Dash.depth_of(1n) == 0n : Nat}
+
+law dashboard_depth_grows_logarithmically:
+  {Dash.depth_of(3n) == 2n : Nat}
+
+law dashboard_cloud_weight_one_is_dim:
+  {Dash.cloud_style(1n) == Terminal.csi("90m") : String}
+
+law dashboard_cloud_weight_two_is_cyan:
+  {Dash.cloud_style(2n) == Terminal.csi("36m") : String}
+
+law dashboard_cloud_heavy_weight_is_bold_cyan:
+  {Dash.cloud_style(9n) == Terminal.csi("1;36m") : String}
+
+law cloud_counts_artists_in_first_seen_order:
+  {Recs.artist_cloud([Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "Alpha", None{}, None{}, None{}}, Music.Track{Music.TrackId{"LMNOPQRSTUVWXYZ"}, "Two", "Beta", None{}, None{}, None{}}, Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "Three", "Alpha", None{}, None{}, None{}}], 10n) == [Recs.CloudWord{"Alpha", 2n}, Recs.CloudWord{"Beta", 1n}] : List<&2, Recs.CloudWord>}
+
+law cloud_respects_cap:
+  {Recs.artist_cloud([Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "Alpha", None{}, None{}, None{}}, Music.Track{Music.TrackId{"LMNOPQRSTUVWXYZ"}, "Two", "Beta", None{}, None{}, None{}}], 1n) == [Recs.CloudWord{"Alpha", 1n}] : List<&2, Recs.CloudWord>}
+
+law cloud_skips_tracks_without_artist:
+  {Recs.artist_cloud([Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "", None{}, None{}, None{}}], 10n) == [] : List<&2, Recs.CloudWord>}
+
+law repeat_one_only_off_becomes_one:
+  {Playback.cycle_repeat_one_only(Playback.Off{}) == Playback.One{} : Playback.Repeat}
+
+law repeat_one_only_one_becomes_off:
+  {Playback.cycle_repeat_one_only(Playback.One{}) == Playback.Off{} : Playback.Repeat}
+
+law repeat_one_only_skips_all:
+  {Playback.cycle_repeat_one_only(Playback.All{}) == Playback.One{} : Playback.Repeat}
+
+law dashboard_orbit_outer_draws_low_roll:
+  {Dash.ring_drawn(False{}, 0n) == True{} : Bool}
+
+law dashboard_orbit_outer_skips_at_threshold:
+  {Dash.ring_drawn(False{}, 320n) == False{} : Bool}
+
+law dashboard_orbit_inner_draws_below_threshold:
+  {Dash.ring_drawn(True{}, 429n) == True{} : Bool}
+
+law dashboard_orbit_inner_skips_at_threshold:
+  {Dash.ring_drawn(True{}, 430n) == False{} : Bool}

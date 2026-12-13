@@ -27,6 +27,8 @@ type Target is Data:
   Toggle{}
   Next{}
   Shuffle{}
+  Repeat{}
+  Lyrics{}
   Seek{generation: Nat}
   Volume{}
   ResultRow{index: Nat}
@@ -104,6 +106,10 @@ def same(left: Target, right: Target) -> Bool:
     case Next{} Next{}:
       True{}
     case Shuffle{} Shuffle{}:
+      True{}
+    case Repeat{} Repeat{}:
+      True{}
+    case Lyrics{} Lyrics{}:
       True{}
     case Volume{} Volume{}:
       True{}

@@ -123,7 +123,7 @@ static int pt_read_header(int fd, uint8_t head[PT_HEADER], uint32_t rate, uint32
   uint32_t meta = pt_le32(head + PT_META_LENGTH);
   off_t end = (off_t)PT_HEADER + audio;
   if (memcmp(head, expected, 4) || memcmp(head + 8, expected + 8, 36) ||
-      memcmp(head + PT_DATA - 4, "data", 4) || !pt_stamp(head) ||
+      memcmp(head + PT_DATA - 4, "data", 4) || (!audio && !pt_stamp(head)) ||
       !meta || meta > PT_META || memchr(head + PT_TEXT, '\0', meta) ||
       audio % 4 || info.st_size < end || (uint64_t)info.st_size - 8 != pt_le32(head + 4)) return EINVAL;
 
@@ -336,6 +336,16 @@ static int pt_prune_art(int dir, const char *name, uint32_t rate, uint64_t cutof
   return !recent && unlinkat(dir, name, 0) < 0 ? errno : 0;
 }
 
+// Unplayed audio expires from its file's modification time. Only a qualifying
+// play sets the history stamp and makes the entry visible in Recently Played.
+static int pt_retention_time(int fd, uint64_t *at) {
+  if (*at) return 0;
+  struct stat info;
+  if (fstat(fd, &info) < 0) return errno;
+  if (info.st_mtime > 0) *at = (uint64_t)info.st_mtime;
+  return 0;
+}
+
 // The directory lock serializes publishes, history writes, and expiration.
 // A fill keeps only its temporary file locked while network I/O runs.
 static int pt_scan(int dir, uint32_t rate, uint64_t cutoff, PlaytoneRecent *rows, size_t *count) {
@@ -385,13 +395,14 @@ static int pt_scan(int dir, uint32_t rate, uint64_t cutoff, PlaytoneRecent *rows
     int fd = pt_open(dir, name, O_RDONLY);
     if (fd < 0) { if (!error) error = errno; continue; }
     int rc = pt_read_header(fd, head, rate, NULL);
+    uint64_t at = rc ? 0 : pt_stamp(head);
+    if (!rc && cutoff) rc = pt_retention_time(fd, &at);
     close(fd);
     if (rc) { if (!error) error = rc; continue; }
 
-    uint64_t at = pt_stamp(head);
     if (cutoff) {
       if (at < cutoff && unlinkat(dir, name, 0) < 0 && !error) error = errno;
-    } else if (*count < PT_RECENT || at > rows[min].time) {
+    } else if (at && (*count < PT_RECENT || at > rows[min].time)) {
       size_t i = *count < PT_RECENT ? (*count)++ : min;
       rows[i].time = at;
       rows[i].size = pt_le32(head + PT_META_LENGTH);

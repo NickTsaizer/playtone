@@ -1,7 +1,7 @@
 import Base
 import ./artwork.bend as Art
 import ./audio.bend as Sink
-import ./catalog_io.bend as CatalogIO
+import ./composition/catalog.bend as CatalogComposition
 import ./catalog.bend as Catalog
 import ./cover_state.bend as Covers
 import ./graphics.bend as Graphics
@@ -37,7 +37,7 @@ def recover(data: Maybe<&2, String>, query: String, +spec: Art.Spec, directory: 
       IO.pure(Maybe<&2, String>, None{})
     case None{} words Art.Spec{Art.Source{track, _}, _, _, _, _, _, _, _} path:
       do IO<Maybe<&2, String>>:
-        url : String <- CatalogIO.recover_cover(track, words, family)
+        url : String <- CatalogComposition.recover_cover(track, words, family)
         encode_recovered(url, spec, path)
     case found _ _ _:
       IO.pure(Maybe<&2, String>, found)

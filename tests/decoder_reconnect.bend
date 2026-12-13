@@ -1,5 +1,6 @@
 import Base
 import ../src/decoder.bend as Decoder
+import ../src/application/audio_ports.bend as AudioPorts
 import ./audio_stream.bend as Capture
 
 # The test linker redirects the fixture's HTTPS URL to this local HTTP server.
@@ -105,16 +106,6 @@ def complete(listener: Listener, done: Chan(Unit)) -> IO(Unit):
     Result<&1, &1, Unit, Unit> <- Chan.send(Unit, done, Unit{})
     return Unit{}
 
-def stream(listener: Listener, +bytes: List<&2, U32>, fail_again: Bool, done: Chan(Unit)) -> IO(Unit):
-  do IO<Unit>:
-    +size : Nat = List.length(&2, U32, bytes)
-    +cut : Nat = 49152n
-    first : Listener & Socket <- accept(listener)
-    pending : Listener <- serve(first, 0n, size, List.take(&2, U32, bytes, cut))
-    second : Listener & Socket <- accept(pending)
-    finished : Listener <- serve(second, cut, size, tail_bytes(fail_again, List.drop(&2, U32, bytes, cut)))
-    complete(finished, done)
-
 def empty_response(request: Request, status: String) -> IO(Unit):
   match request:
     case Request{socket, _, True{}}:
@@ -145,19 +136,25 @@ def unavailable(connection: Listener & Socket) -> IO(Listener):
     empty_response(request, "503 Service Unavailable")
     return listener
 
-def outage(remaining: Nat, listener: Listener, +bytes: List<&2, U32>, done: Chan(Unit)) -> IO(Unit):
+def outage(remaining: Nat, listener: Listener, +at: Nat, +size: Nat, +bytes: List<&2, U32>, done: Chan(Unit)) -> IO(Unit):
   match remaining:
     case 0n:
       do IO<Unit>:
-        +size : Nat = List.length(&2, U32, bytes)
         connection : Listener & Socket <- accept(listener)
-        final : Listener <- serve(connection, 0n, size, bytes)
+        final : Listener <- serve(connection, at, size, bytes)
         complete(final, done)
     case 1n+left:
       do IO<Unit>:
         connection : Listener & Socket <- accept(listener)
         pending : Listener <- unavailable(connection)
-        outage(left, pending, bytes, done)
+        outage(left, pending, at, size, bytes, done)
+
+def stream(listener: Listener, +bytes: List<&2, U32>, +cut: Nat, fail_again: Bool, retries: Nat, done: Chan(Unit)) -> IO(Unit):
+  do IO<Unit>:
+    +size : Nat = List.length(&2, U32, bytes)
+    first : Listener & Socket <- accept(listener)
+    pending : Listener <- serve(first, 0n, size, List.take(&2, U32, bytes, cut))
+    outage(retries, pending, cut, size, tail_bytes(fail_again, List.drop(&2, U32, bytes, cut)), done)
 
 def joined(result: Poll<&1, &1, Maybe<&1, Unit>, Unit>) -> IO(Unit):
   match result:
@@ -214,16 +211,19 @@ def collect(fuel: Nat, state: Decode) -> IO(Decode):
         next : Decode <- collect_reply(result, reversed, frames)
         collect(left, next)
 
-def decode_opened(result: Result<&1, &1, U32 & String, Decoder.Reader>) -> IO(Decode):
+def decode_opened(result: Decoder.OpenResult) -> IO(Decode):
   match result:
-    case Fail{(_, cause)}:
+    case Decoder.OpenFailed{cause}:
       IO.pure(Decode, Failed{0, cause})
-    case Done{reader}:
-      collect(256n, More{reader, [], 0})
+    case Decoder.OpenCancelled{}:
+      IO.die(Decode, 1, "Decode was cancelled without a stop request.")
+    case Decoder.Opened{reader}:
+      collect(1200n, More{reader, [], 0})
 
-def decode(input: Decoder.Input) -> IO(Decode):
+def decode(input: AudioPorts.Input) -> IO(Decode):
   do IO<Decode>:
-    result : Result<&1, &1, U32 & String, Decoder.Reader> <- Decoder.open_input(input)
+    cancel : Chan(Unit) <- Chan.new(Unit, 1)
+    result : Decoder.OpenResult <- Decoder.open_input(input, cancel)
     decode_opened(result)
 
 def samples_equal(a: List<&2, F32>, b: List<&2, F32>) -> Bool:
@@ -261,25 +261,25 @@ def require_midstream_error(result: Decode) -> IO(Unit):
   match result:
     case Failed{+frames, +cause}:
       do IO<Unit>:
-        compare(U32.is_gt(frames, 0) && U32.is_lt(frames, 24000), "Truncated stream must fail after returning some PCM: " ++ cause)
+        compare(U32.is_gt(frames, 0) && U32.is_lt(frames, 288000), "Truncated stream must fail after returning some PCM: " ++ cause)
         compare(String.starts_with(cause, "FFmpeg could not decode") && Bool.not(String.contains(cause, "playtone-test-secret")), "Decoder did not preserve the failure or leaked a signed URL.")
     case _:
       IO.die(Unit, 1, "A second interruption was accepted as clean EOF.")
 
-def remote(port: U32) -> Decoder.Input:
-  Decoder.Remote{"https://fixture.googlevideo.com/reconnect/" ++ U32.show(port) ++ "?sig=playtone-test-secret", "Playtone fixture", 0}
+def remote(port: U32) -> AudioPorts.Input:
+  AudioPorts.Remote{"https://fixture.googlevideo.com/reconnect/" ++ U32.show(port) ++ "?sig=playtone-test-secret", "Playtone fixture", 0}
 
 type Response is Data:
-  Media{bytes: List<&2, U32>, fail_again: Bool}
+  Media{bytes: List<&2, U32>, cut: Nat, fail_again: Bool, retries: Nat}
   Forbidden{}
   Outage{bytes: List<&2, U32>}
 
 def serve_response(response: Response, listener: Listener, done: Chan(Unit)) -> IO(Unit):
   match response:
-    case Media{bytes, fail_again}:
-      stream(listener, bytes, fail_again, done)
-    case Outage{bytes}:
-      outage(5n, listener, bytes, done)
+    case Media{bytes, cut, fail_again, retries}:
+      stream(listener, bytes, cut, fail_again, retries, done)
+    case Outage{+bytes}:
+      outage(5n, listener, 0n, List.length(&2, U32, bytes), bytes, done)
     case Forbidden{}:
       do IO<Unit>:
         connection : Listener & Socket <- accept(listener)
@@ -313,34 +313,129 @@ def require_refusal(result: Decode) -> IO(Unit):
     case _:
       IO.die(Unit, 1, "HTTP refusal did not fail before returning PCM.")
 
-def verify_outage(result: Decode) -> IO(Unit):
+def verify_outage(result: Decode, expected: U32) -> IO(Unit):
   match result:
     case End{_, frames}:
-      compare(U32.is_eq(frames, 24000), "Recovering from HTTP 503 lost audio.")
+      compare(U32.is_eq(frames, expected), "Recovering from HTTP 503 lost audio.")
     case Failed{_, cause}:
       IO.die(Unit, 1, "Decoder did not recover after five HTTP 503 responses: " ++ cause)
     case _:
       IO.die(Unit, 1, "Decoder did not finish after recovering from an outage.")
 
-def run(scratch: String) -> IO(Unit):
+def wait_on_request(request: Request, started: Chan(Unit), release: Chan(Unit)) -> IO(Unit):
+  match request:
+    case Request{socket, _, True{}}:
+      do IO<Unit>:
+        Chan.close(Unit, started)
+        Poll<&1, &1, Maybe<&1, Unit>, Unit> <- Chan.try_recv(Unit, release, 16000)
+        Socket.close(socket)
+    case Request{socket, _, False{}}:
+      do IO<Unit>:
+        Socket.close(socket)
+        IO.die(Unit, 1, "Incomplete startup fixture request.")
+    case Invalid{socket}:
+      do IO<Unit>:
+        Socket.close(socket)
+        IO.die(Unit, 1, "Invalid startup fixture request.")
+
+def hold_connection(pair: Listener & Socket, started: Chan(Unit), release: Chan(Unit)) -> IO(Unit):
+  (listener, socket) = pair
+  do IO<Unit>:
+    request : Request <- headers(8n, Request{socket, "", False{}})
+    wait_on_request(request, started, release)
+    Listener.close(listener)
+
+def stall(listener: Listener, started: Chan(Unit), release: Chan(Unit)) -> IO(Unit):
+  do IO<Unit>:
+    pair : Listener & Socket <- accept(listener)
+    hold_connection(pair, started, release)
+
+def request_seen(signal: Poll<&1, &1, Maybe<&1, Unit>, Unit>) -> IO(Unit):
+  match signal:
+    case Ready{None{}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "The fixture did not receive an HTTP request before the check.")
+
+def stop_open(should_cancel: Bool, signal: Chan(Unit)) -> IO(Unit):
+  match should_cancel:
+    case True{}:
+      Chan.close(Unit, signal)
+    case False{}:
+      IO.pure(Unit, Unit{})
+
+def verify_stalled(should_cancel: Bool, result: Poll<&1, &1, Maybe<&1, Decoder.OpenResult>, Unit>) -> IO(Unit):
+  match should_cancel result:
+    case True{} Ready{Some{Decoder.OpenCancelled{}}}:
+      IO.pure(Unit, Unit{})
+    case False{} Ready{Some{Decoder.OpenFailed{+cause}}}:
+      compare(String.contains(cause, "timed out") && Bool.not(String.contains(cause, "playtone-test-secret")), "Startup did not return a safe timeout error: " ++ cause)
+    case _ Ready{Some{Decoder.Opened{reader}}}:
+      do IO<Unit>:
+        Decoder.close_input(reader)
+        IO.die(Unit, 1, "The stalled HTTP fixture unexpectedly opened.")
+    case True{} _:
+      IO.die(Unit, 1, "Stopping did not cancel FFmpeg within two seconds of the request.")
+    case False{} _:
+      IO.die(Unit, 1, "FFmpeg startup exceeded its retry budget.")
+
+def check_stall_bound(pair: Listener & Result<&1, &1, U32 & String, U32>, +should_cancel: Bool) -> IO(Unit):
+  match pair:
+    case (listener, Fail{(code, cause)}):
+      do IO<Unit>:
+        Listener.close(listener)
+        IO.die(Unit, code, cause)
+    case (listener, Done{number}):
+      do IO<Unit>:
+        +started : Chan(Unit) <- Chan.new(Unit, 1)
+        +release : Chan(Unit) <- Chan.new(Unit, 1)
+        server : Chan(Unit) <- IO.fork(Unit, stall(listener, started, release))
+        +cancel : Chan(Unit) <- Chan.new(Unit, 1)
+        opened : Chan(Decoder.OpenResult) <- IO.fork(Decoder.OpenResult, Decoder.open_input(remote(number), cancel))
+        seen : Poll<&1, &1, Maybe<&1, Unit>, Unit> <- Chan.try_recv(Unit, started, 3500)
+        request_seen(seen)
+        stop_open(should_cancel, cancel)
+        result : Poll<&1, &1, Maybe<&1, Decoder.OpenResult>, Unit> <- Chan.try_recv(Decoder.OpenResult, opened, Bool.pick(U32, should_cancel, 2000, 14000))
+        Chan.close(Unit, release)
+        IO.join(Unit, server)
+        verify_stalled(should_cancel, result)
+
+def check_stall(should_cancel: Bool) -> IO(Unit):
+  do IO<Unit>:
+    listener : Listener <- IO.try(Listener, TCP.listen("127.0.0.1", 0))
+    bound : Listener & Result<&1, &1, U32 & String, U32> <- fixture_port(listener)
+    check_stall_bound(bound, should_cancel)
+
+def run(+scratch: String) -> IO(Unit):
   do IO<Unit>:
     +wav : String = scratch ++ "/signal.wav"
     ffmpeg(["-f", "lavfi", "-i", "sine=frequency=523.25:sample_rate=48000:duration=0.5", "-ac", "2", "-c:a", "pcm_s16le", wav])
-    baseline : Decode <- decode(Decoder.Local{wav, 0})
-    sought : Decode <- decode(Decoder.Local{wav, 250})
+    baseline : Decode <- decode(AudioPorts.Local{wav, 0})
+    sought : Decode <- decode(AudioPorts.Local{wav, 250})
 
     file : File <- IO.try(File, File.open(wav, "r"))
     read : File & Result<&1, &1, U32 & String, List<&2, U32>> <- File.read_bytes(file, 131072)
     +bytes : List<&2, U32> <- source_bytes(read)
-    actual : Decode <- connect(Media{bytes, False{}})
+    actual : Decode <- connect(Media{bytes, 49152n, False{}, 0n})
     match_output(baseline, actual, sought)
-    failed : Decode <- connect(Media{bytes, True{}})
-    require_midstream_error(failed)
     recovered : Decode <- connect(Outage{bytes})
-    verify_outage(recovered)
+    verify_outage(recovered, 24000)
     denied : Decode <- connect(Forbidden{})
     require_refusal(denied)
-    IO.print("Linked FFmpeg preserved PCM across a reconnect, returned the exact seek suffix, and recovered after five HTTP 503 responses. It reported exhausted reconnects and HTTP 403 without exposing the signed URL.")
+    check_stall(True{})
+    check_stall(False{})
+
+    # Cut beyond FFmpeg's startup probe so these failures happen after PCM is available.
+    +long_wav : String = scratch ++ "/long.wav"
+    ffmpeg(["-f", "lavfi", "-i", "sine=frequency=523.25:sample_rate=48000:duration=6", "-ac", "2", "-c:a", "pcm_s16le", long_wav])
+    long_file : File <- IO.try(File, File.open(long_wav, "r"))
+    long_read : File & Result<&1, &1, U32 & String, List<&2, U32>> <- File.read_bytes(long_file, 1200000)
+    +long_bytes : List<&2, U32> <- source_bytes(long_read)
+    midstream : Decode <- connect(Media{long_bytes, 1097728n, False{}, 5n})
+    verify_outage(midstream, 288000)
+    failed : Decode <- connect(Media{long_bytes, 1097728n, True{}, 0n})
+    require_midstream_error(failed)
+    IO.print("Linked FFmpeg preserved PCM across a reconnect and seek, recovered after five HTTP 503 responses, and reported failures without exposing the signed URL. Stalled startup cancelled promptly and timed out within its retry budget.")
 
 def args(values: List<String>) -> IO(Unit):
   match values:

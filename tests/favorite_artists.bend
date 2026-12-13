@@ -1,6 +1,6 @@
 import Base
 import ../src/library.bend as Library
-import ../src/library_store.bend as Store
+import ../src/infrastructure/library_repository.bend as Store
 
 def changed(result: Result<&2, &2, String, Library.Library>) -> IO(Library.Library):
   match result:

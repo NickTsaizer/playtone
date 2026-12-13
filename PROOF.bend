@@ -95,16 +95,7 @@ def Laws.duration_rejects_seconds_outside_minute():
 def Laws.duration_keeps_hour_fields():
   {==}
 
-def Laws.back_then_forward_restores_entire_entry(previous, current, older, later):
-  {==}
-
-def Laws.new_page_retires_forward_branch(current, future, next):
-  {==}
-
 def Laws.search_reply_cannot_change_page_with_wrong_ticket(query, answer):
-  {==}
-
-def Laws.search_reply_does_not_select_page_in_forward_history(query):
   {==}
 
 def Laws.unchanged_row_emits_no_output():
@@ -263,6 +254,24 @@ def Laws.successful_decode_without_pcm_is_not_playback():
 def Laws.successful_decode_with_pcm_ends_playback():
   {==}
 
+def Laws.repeat_off_cycles_to_all():
+  {==}
+
+def Laws.repeat_all_cycles_to_one():
+  {==}
+
+def Laws.repeat_one_cycles_to_off():
+  {==}
+
+def Laws.repeat_off_is_not_active():
+  {==}
+
+def Laws.repeat_all_is_active():
+  {==}
+
+def Laws.repeat_one_is_active():
+  {==}
+
 def Laws.json_empty_path_is_identity(item):
   {==}
 
@@ -284,7 +293,10 @@ def Laws.search_error_keeps_invalid_json_explicit(request):
 def Laws.no_search_results_is_distinct_from_provider_failure():
   {==}
 
-def Laws.successful_startup_probe_prefers_ipv6(out, err):
+def Laws.successful_startup_probe_prefers_ipv6():
+  {==}
+
+def Laws.empty_startup_probe_uses_ipv4():
   {==}
 
 def Laws.unavailable_ipv6_uses_ipv4(code, cause):
@@ -672,4 +684,88 @@ def Laws.pointer_padding_keeps_owning_result_index():
   {==}
 
 def Laws.pointer_menu_region_targets_library_row():
+  {==}
+
+def Laws.smart_epoch_prime_is_ascii_safe():
+  {==}
+
+def Laws.smart_epoch_identity_value():
+  {==}
+
+def Laws.smart_remaining_positions_stay_ascending():
+  {==}
+
+def Laws.smart_next_unplayed_skips_played_head():
+  {==}
+
+def Laws.sampler_fetch_waits_for_cooldown():
+  {==}
+
+def Laws.sampler_fetch_due_after_cooldown():
+  {==}
+
+def Laws.sampler_first_fetch_is_due_immediately():
+  {==}
+
+def Laws.sampler_take_head_returns_buffer_head():
+  {==}
+
+def Laws.sampler_take_head_empty_buffer_yields_none():
+  {==}
+
+def Laws.dashboard_clamp_never_passes_right_edge():
+  {==}
+
+def Laws.dashboard_clamp_keeps_inside_start():
+  {==}
+
+def Laws.dashboard_centered_start_hugs_middle():
+  {==}
+
+def Laws.dashboard_centered_start_clips_oversize_text():
+  {==}
+
+def Laws.dashboard_depth_of_one_is_zero():
+  {==}
+
+def Laws.dashboard_depth_grows_logarithmically():
+  {==}
+
+def Laws.dashboard_cloud_weight_one_is_dim():
+  {==}
+
+def Laws.dashboard_cloud_weight_two_is_cyan():
+  {==}
+
+def Laws.dashboard_cloud_heavy_weight_is_bold_cyan():
+  {==}
+
+def Laws.cloud_counts_artists_in_first_seen_order():
+  {==}
+
+def Laws.cloud_respects_cap():
+  {==}
+
+def Laws.cloud_skips_tracks_without_artist():
+  {==}
+
+def Laws.repeat_one_only_off_becomes_one():
+  {==}
+
+def Laws.repeat_one_only_one_becomes_off():
+  {==}
+
+def Laws.repeat_one_only_skips_all():
+  {==}
+
+def Laws.dashboard_orbit_outer_draws_low_roll():
+  {==}
+
+def Laws.dashboard_orbit_outer_skips_at_threshold():
+  {==}
+
+def Laws.dashboard_orbit_inner_draws_below_threshold():
+  {==}
+
+def Laws.dashboard_orbit_inner_skips_at_threshold():
   {==}

@@ -1,6 +1,5 @@
 import Base
 import ../src/queue.bend as Queue
-import ../src/ytmusic.bend as Music
 
 def expect(condition: Bool, message: String) -> IO(Unit):
   match condition:
@@ -8,9 +7,6 @@ def expect(condition: Bool, message: String) -> IO(Unit):
       IO.pure(Unit, Unit{})
     case False{}:
       IO.die(Unit, 1, message)
-
-def same(+actual: String, +wanted: String) -> IO(Unit):
-  expect(String.eq(actual, wanted), "Expected \"" ++ wanted ++ "\" but got \"" ++ actual ++ "\".")
 
 def same_nat(actual: Nat, wanted: Nat) -> IO(Unit):
   expect(Nat.is_eq(actual, wanted), "Nat mismatch.")
@@ -25,107 +21,119 @@ def verify_neighbours() -> IO(Unit):
 
 def check_create(queue: Queue.Queue) -> IO(Unit):
   match queue:
-    case Queue.Queue{[Queue.QueueEntry{Music.Track{Music.TrackId{first}, _, _, _, _, _}, _, _}, Queue.QueueEntry{Music.Track{Music.TrackId{second}, _, _, _, _, _}, _, _}], index}:
-      do IO<Unit>:
-        same(first, "ABCDEFGHIJK")
-        same(second, "LMNOPQRSTUV")
-        same_nat(index, 1n)
+    case Queue.Queue{[Queue.QueueEntry{Queue.TrackKey{7, 0}, 0}, Queue.QueueEntry{Queue.TrackKey{7, 1}, 1}], index}:
+      same_nat(index, 1n)
     case _:
       IO.die(Unit, 1, "Captured queue lost or reordered songs.")
 
 def verify_create() -> IO(Unit):
-  +first : Music.Track = Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "First", "", None{}, None{}, None{}}
-  +second : Music.Track = Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Second", "", None{}, None{}, None{}}
-  check_create(Queue.create([first, second], 1n))
+  check_create(Queue.create(7, 2n, 1n))
 
-def identity_order(order: List<&2, U32>) -> Bool:
-  match order:
-    case 0 <> 1 <> 2 <> 3 <> 4 <> Nil{}:
+def check_current_track(key: Maybe<&2, Queue.TrackKey>, row: U32) -> IO(Unit):
+  match key:
+    case Some{Queue.TrackKey{7, actual}}:
+      expect(U32.is_eq(actual, row), "Navigation changed the current track key.")
+    case _:
+      IO.die(Unit, 1, "Navigation lost the current track key.")
+
+def verify_advance_wrap() -> IO(Unit):
+  do IO<Unit>:
+    +middle : Queue.Queue = Queue.create(7, 5n, 2n)
+    check_current_track(Queue.current_key(Queue.advance_wrap(middle)), 3)
+    +last : Queue.Queue = Queue.create(7, 5n, 4n)
+    check_current_track(Queue.current_key(Queue.advance_wrap(last)), 0)
+    +single : Queue.Queue = Queue.create(7, 1n, 0n)
+    check_current_track(Queue.current_key(Queue.advance_wrap(single)), 0)
+    +empty : Queue.Queue = Queue.Queue{[], 0n}
+    expect(Bool.not(Maybe.is_some(&2, Queue.TrackKey, Queue.current_key(Queue.advance_wrap(empty)))), "Wrapping an empty queue invented a track.")
+
+def epoch_collect_go(+fuel: Nat, +count: Nat, +acc: List<&2, Nat>, picked: Maybe<&2, +Sigma<Nat, _ => Queue.Epoch>>) -> List<&2, Nat>:
+  match fuel:
+    case 0n:
+      acc
+    case 1n+left:
+      match picked:
+        case Some{pair}:
+          match pair:
+            case (value, next_epoch):
+              epoch_collect_go(left, count, value <> acc, Queue.pick_next_valid(next_epoch, count))
+        case None{}:
+          acc
+
+def epoch_values(seed: U32, +count: Nat) -> List<&2, Nat>:
+  +epoch = Queue.epoch_avoiding(seed, count, 0n, True{})
+  epoch_collect_go(1n+count, count, [], Queue.pick_next_valid(epoch, count))
+
+def identity5_of(values: List<&2, Nat>) -> Bool:
+  match values:
+    case 0n <> 1n <> 2n <> 3n <> 4n <> Nil{}:
       True{}
     case _:
       False{}
 
-def check_current_track(track: Maybe<&2, Music.Track>) -> IO(Unit):
-  match track:
-    case Some{Music.Track{Music.TrackId{id}, _, _, _, _, _}}:
-      same(id, "LMNOPQRSTUV")
+def identity5(values: List<&2, Nat>) -> Bool:
+  identity5_of(List.sort(Nat, Nat.is_le, values))
+
+def first_value_of(picked: Maybe<&2, +Sigma<Nat, _ => Queue.Epoch>>) -> Maybe<&2, Nat>:
+  match picked:
+    case Some{pair}:
+      match pair:
+        case (value, _):
+          Some{value}
     case None{}:
-      IO.die(Unit, 1, "Shuffle lost the current track.")
+      None{}
 
-def entry_indices(items: List<&2, Queue.QueueEntry>) -> List<&2, U32>:
-  match items:
-    case Nil{}:
-      []
-    case Queue.QueueEntry{_, original, _} <> rest:
-      original <> entry_indices(rest)
+def first_value(epoch: Queue.Epoch, count: Nat) -> Maybe<&2, Nat>:
+  first_value_of(Queue.pick_next_valid(epoch, count))
 
-def entries_mode(items: List<&2, Queue.QueueEntry>, expected: Bool) -> Bool:
-  match items:
-    case Nil{}:
+def same_maybe_nat(actual: Maybe<&2, Nat>, wanted: Nat) -> Bool:
+  match actual:
+    case Some{value}:
+      Nat.is_eq(value, wanted)
+    case None{}:
+      False{}
+
+def maybe_nat_not(actual: Maybe<&2, Nat>, bad: Nat) -> Bool:
+  match actual:
+    case Some{value}:
+      Bool.not(Nat.is_eq(value, bad))
+    case None{}:
+      False{}
+
+def verify_epoch() -> IO(Unit):
+  do IO<Unit>:
+    expect(identity5(epoch_values(123456, 5n)), "Epoch visit order must cover every position once.")
+    expect(identity5(epoch_values(987654321, 5n)), "A second seed must also cover every position once.")
+    same_nat(Queue.find_prime(5n), 5n)
+    same_nat(Queue.find_prime(6n), 7n)
+    expect(same_maybe_nat(first_value(Queue.epoch_avoiding(42, 1n, 0n, True{}), 1n), 0n), "A single-track epoch must pick position zero.")
+    expect(maybe_nat_not(first_value(Queue.epoch_avoiding(123456, 5n, 2n, False{}), 5n), 2n), "A fresh epoch must avoid repeating the last position.")
+
+def remaining_is(values: List<&2, Nat>) -> Bool:
+  match values:
+    case 0n <> 2n <> 4n <> Nil{}:
       True{}
-    case Queue.QueueEntry{_, _, True{}} <> rest:
-      match expected:
-        case True{}:
-          entries_mode(rest, expected)
-        case False{}:
-          False{}
-    case Queue.QueueEntry{_, _, False{}} <> rest:
-      match expected:
-        case True{}:
-          False{}
-        case False{}:
-          entries_mode(rest, expected)
-
-def verify_shuffle_state(+queue: Queue.Queue) -> IO(Unit):
-  match queue:
-    case Queue.Queue{+items, current}:
-      do IO<Unit>:
-        same_nat(current, 1n)
-        expect(entries_mode(items, True{}), "Shuffle did not mark the queue as shuffled.")
-        expect(identity_order(List.sort(U32, U32.is_le, entry_indices(items))), "Shuffle changed, duplicated, or lost queue indices.")
-        check_current_track(Queue.queue_current(queue))
     case _:
-      IO.die(Unit, 1, "Shuffle did not enter the enabled state.")
+      False{}
 
-def verify_unshuffled_state(queue: Queue.Queue) -> IO(Unit):
-  match queue:
-    case Queue.Queue{+items, current}:
-      do IO<Unit>:
-        same_nat(current, 1n)
-        expect(entries_mode(items, False{}), "Shuffle did not clear the queue's shuffled state.")
-        expect(identity_order(entry_indices(items)), "Disabling Shuffle did not restore the original pending order.")
-    case _:
-      IO.die(Unit, 1, "Shuffle did not enter the disabled state.")
+def is_none_nat(actual: Maybe<&2, Nat>) -> Bool:
+  match actual:
+    case Some{_}:
+      False{}
+    case None{}:
+      True{}
 
-def verify_shuffle() -> IO(Unit):
+def verify_remaining() -> IO(Unit):
   do IO<Unit>:
-    +queue : Queue.Queue = Queue.create([
-      Music.Track{Music.TrackId{"ABCDEFGHIJK"}, "One", "", None{}, None{}, None{}},
-      Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Two", "", None{}, None{}, None{}},
-      Music.Track{Music.TrackId{"12345678901"}, "Three", "", None{}, None{}, None{}},
-      Music.Track{Music.TrackId{"23456789012"}, "Four", "", None{}, None{}, None{}},
-      Music.Track{Music.TrackId{"34567890123"}, "Five", "", None{}, None{}, None{}}], 1n)
-    +shuffled : Queue.Queue = Queue.toggle_shuffle(queue, 123456)
-    verify_shuffle_state(shuffled)
-    verify_unshuffled_state(Queue.toggle_shuffle(shuffled, 654321))
-
-def verify_shuffle_edges() -> IO(Unit):
-  do IO<Unit>:
-    +empty : Queue.Queue = Queue.Queue{[], 0n}
-    +empty_shuffled : Queue.Queue = Queue.toggle_shuffle(empty, 17)
-    expect(Bool.not(Queue.queue_shuffled(empty_shuffled)), "An empty queue must not enable Shuffle.")
-    +single : Queue.Queue = Queue.create([Music.Track{Music.TrackId{"LMNOPQRSTUV"}, "Only", "", None{}, None{}, None{}}], 0n)
-    +single_shuffled : Queue.Queue = Queue.toggle_shuffle(single, 23)
-    expect(Queue.queue_shuffled(single_shuffled), "A single-track queue should retain the Shuffle state.")
-    check_current_track(Queue.queue_current(single_shuffled))
-    +single_restored : Queue.Queue = Queue.toggle_shuffle(single_shuffled, 29)
-    expect(Bool.not(Queue.queue_shuffled(single_restored)), "A single-track queue should disable Shuffle cleanly.")
-    check_current_track(Queue.queue_current(single_restored))
+    expect(remaining_is(Queue.ascending_remaining(5n, [1n, 3n])), "Remaining positions must stay ascending without played ones.")
+    expect(same_maybe_nat(Queue.next_unplayed_after([0n, 1n], 0n, 5n), 2n), "Next unplayed after the head must be position two.")
+    expect(is_none_nat(Queue.next_unplayed_after([0n, 1n, 2n, 3n, 4n], 2n, 5n)), "Next unplayed must stay empty when everything is played.")
 
 def main() -> IO(Unit):
   do IO<Unit>:
     verify_neighbours()
     verify_create()
-    verify_shuffle()
-    verify_shuffle_edges()
+    verify_advance_wrap()
+    verify_epoch()
+    verify_remaining()
     IO.print("Playback queue tests passed.")

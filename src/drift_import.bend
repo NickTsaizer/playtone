@@ -1,7 +1,7 @@
 import Base
 import ./json.bend as Json
 import ./library.bend as Library
-import ./library_store.bend as Store
+import ./infrastructure/storage_io.bend as Storage
 import ./safe_text.bend as Text
 import ./ytmusic.bend as Music
 
@@ -98,13 +98,13 @@ def captured(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> R
     case Fail{(27, _)}:
       Fail{"Drift playlists.json exceeds 2 MiB."}
     case _:
-      read_result(Store.command_result(result))
+      read_result(Storage.command_result(result))
 
 def read_path(valid: Bool, home: String) -> IO(Result<&2, &2, String, Library.Command>):
   match valid:
     case True{}:
       do IO<Result<&2, &2, String, Library.Command>>:
-        +limit : U32 = Store.max_bytes()
+        +limit : U32 = 2097152
         found : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("/usr/bin/head",
           ["-c", U32.show((limit + 1 : U32)), "--", home ++ "/.config/drift/playlists.json"], "", limit, 2000)
         return captured(found)

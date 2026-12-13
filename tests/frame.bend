@@ -4,6 +4,7 @@ import ../src/library_menu.bend as Menu
 import ../src/color.bend as Color
 import ../src/frame.bend as Frame
 import ../src/layout.bend as Layout
+import ../src/lyrics.bend as Lyrics
 import ../src/terminal.bend as Terminal
 import ../src/selection.bend as Selection
 import ../src/tui_view.bend as View
@@ -62,8 +63,17 @@ def main() -> IO(Unit):
     +short : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], [], 0n, False{}, 2n, 0n, 0n, "", None{}}
     expect(String.eq(View.menu_row(0n, 3n, 19n, short), Terminal.csi("93m") ++ Frame.fit(19n, "|✶ Favorites") ++ Terminal.csi("0m")), "Short Library layout wasted a row above Favorites.")
     +active : Menu.Snapshot = Menu.Snapshot{["Favorites", "Mix", "Road", "History"], [], 0n, True{}, 1n, 1n, 0n, "", None{}}
-    expect(String.eq(View.menu_row(1n, 3n, 19n, active), Terminal.csi("96;1m") ++ Frame.fit(19n, "|≅ Mix") ++ Terminal.csi("0m")), "The selected library item was not bold bright cyan.")
+    expect(String.eq(View.menu_row(1n, 3n, 19n, active), Terminal.csi("36m") ++ Frame.fit(19n, "|≅ Mix") ++ Terminal.csi("0m")), "The selected library item was not cyan.")
     expect(String.eq(View.menu_row(1n, 3n, 19n, short), Frame.fit(19n, " ≅ Mix") ++ Terminal.csi("0m")), "Short Library layout hid the first playlist.")
     expect(String.eq(View.menu_row(2n, 3n, 19n, short), Frame.fit(19n, " ≅ Road") ++ Terminal.csi("0m")), "Short Library layout hid the second playlist.")
     expect(String.eq(View.menu_row(3n, 3n, 19n, short), Frame.fit(19n, " ⟳ History") ++ Terminal.csi("0m")), "Short Library layout moved History.")
+    +words : List<&2, Lyrics.TimedWord> = [Lyrics.TimedWord{100, 250, "a "}, Lyrics.TimedWord{300, 450, "界"}, Lyrics.TimedWord{450, 900, "!"}]
+    +lines : List<&2, Lyrics.LineText> = [Lyrics.WordText{words}, Lyrics.LineText{"Next line"}]
+    +now : View.Details = View.Details{None{}, 14n, True{}, black, True{}, ViewModel.LyricsView{lines, 0n, 300}}
+    +reset : String = Terminal.csi("0m")
+    +green : String = Terminal.csi("92m")
+    expect(String.eq(View.detail_row(5n, 0n, now), " a " ++ reset ++ green ++ "界" ++ reset), "Lyrics did not replace the cover at the top or clip the active word in terminal cells.")
+    expect(String.eq(View.detail_row(4n, 0n, now), " a " ++ reset ++ green ++ " " ++ reset), "Highlighting split a wide character at the pane boundary.")
+    expect(String.eq(View.detail_row(10n, 1n, now), Terminal.csi("90m") ++ " Next line" ++ reset), "An inactive line was not rendered in grey.")
+    expect(String.eq(View.detail_row(6n, 0n, View.Details{None{}, 14n, False{}, black, False{}, ViewModel.LyricsView{lines, 0n, 250}}), " a 界!" ++ reset), "A word stayed highlighted in the gap after its end.")
     IO.print("Frame and selection tests passed.")

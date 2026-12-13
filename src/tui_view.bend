@@ -1,6 +1,7 @@
 import Base
 import ./app_menu.bend as App
 import ./presentation/tui/view_model.bend as ViewModel
+import ./presentation/tui/dashboard.bend as Dashboard
 import ./artwork.bend as Artwork
 import ./catalog.bend as Catalog
 import ./color.bend as Color
@@ -8,6 +9,7 @@ import ./duration.bend as Duration
 import ./frame.bend as Frame
 import ./history.bend as History
 import ./layout.bend as Layout
+import ./lyrics.bend as Lyrics
 import ./library.bend as Library
 import ./library_menu.bend as Menu
 import ./mouse.bend as Mouse
@@ -251,13 +253,13 @@ def menu_cells(found: Maybe<&2, Nat>, +width: Nat, history: Bool, menu: Menu.Sna
       +chosen = Nat.is_eq(index, selected)
       +marked = Nat.is_eq(index, displayed)
       +name = Maybe.default(&2, String, List.get(&2, String, names, index), "")
-      +style = Bool.pick(String, active && chosen, Terminal.csi("96;1m"), Bool.pick(String, Nat.is_eq(index, 0n), Terminal.csi("93m"), ""))
+      +style = Bool.pick(String, active && chosen, Terminal.csi("36m"), Bool.pick(String, Nat.is_eq(index, 0n), Terminal.csi("93m"), ""))
       fit_color(width, style, menu_label(index, artist_count, marked, history, drafted_name(chosen, Some{draft}, name)))
     case Some{+index} Menu.Snapshot{names, _, artist_count, active, selected, displayed, _, _, None{}}:
       +chosen = Nat.is_eq(index, selected)
       +marked = Nat.is_eq(index, displayed)
       +name = Maybe.default(&2, String, List.get(&2, String, names, index), "")
-      +style = Bool.pick(String, active && chosen, Terminal.csi("96;1m"), Bool.pick(String, Nat.is_eq(index, 0n), Terminal.csi("93m"), ""))
+      +style = Bool.pick(String, active && chosen, Terminal.csi("36m"), Bool.pick(String, Nat.is_eq(index, 0n), Terminal.csi("93m"), ""))
       fit_color(width, style, menu_label(index, artist_count, marked, history, name))
     case _ _:
       fit_color(width, "", "")
@@ -271,7 +273,7 @@ def narrow_menu(width: Nat, menu: Menu.Snapshot) -> Bool:
       Layout.library_in_list(width, active)
 
 type Details is Data:
-  Details{item: Maybe<&2, Catalog.Entry>, cover_rows: Nat, image: Bool, background: String, player_image: Bool}
+  Details{item: Maybe<&2, Catalog.Entry>, cover_rows: Nat, image: Bool, background: String, player_image: Bool, lyrics: ViewModel.LyricsView}
 
 def metadata(width: Nat, row: Nat, item: Maybe<&2, Catalog.Entry>) -> String:
   match row item:
@@ -303,18 +305,57 @@ def metadata(width: Nat, row: Nat, item: Maybe<&2, Catalog.Entry>) -> String:
     case _ _:
       fit_color(width, "", "")
 
-def detail_body(in_cover: Bool, image: Bool, +width: Nat, +line: Nat, +cover: Nat, item: Maybe<&2, Catalog.Entry>, background: String) -> String:
-  match in_cover image item:
-    case True{} True{} _:
+def karaoke_cells(words: List<&2, Lyrics.TimedWord>, width: Nat, +index: Nat, +active: Nat) -> String:
+  match words width:
+    case _ 0n:
       ""
-    case True{} False{} Some{_}:
+    case Nil{} _:
+      Frame.fit(width, "")
+    case Lyrics.TimedWord{_, _, +text} <> rest +room:
+      +cells = Nat.min(room, Frame.width(text))
+      style = Bool.pick(String, Nat.is_eq(index, active), Terminal.csi("92m"), "")
+      fit_color(cells, style, text) ++ karaoke_cells(rest, Nat.sub(room, cells), 1n+index, active)
+
+def karaoke_row(active: Maybe<&2, Nat>, words: List<&2, Lyrics.TimedWord>, width: Nat) -> String:
+  match active width:
+    case _ 0n:
+      ""
+    case Some{index} 1n+rest:
+      " " ++ karaoke_cells(words, rest, 0n, index)
+    case None{} _:
+      fit_color(width, "", " " ++ Lyrics.words_text(words))
+
+def lyric_text(item: Maybe<&2, Lyrics.LineText>, active: Bool, width: Nat, +position: U32) -> String:
+  match item active:
+    case Some{Lyrics.WordText{+words}} True{}:
+      karaoke_row(Lyrics.active_word(words, position), words, width)
+    case Some{Lyrics.WordText{words}} False{}:
+      fit_color(width, Terminal.csi("90m"), " " ++ Lyrics.words_text(words))
+    case Some{Lyrics.LineText{text}} +focused:
+      fit_color(width, Bool.pick(String, focused, Terminal.csi("1m"), Terminal.csi("90m")), " " ++ text)
+    case None{} _:
+      Frame.fit(width, "")
+
+def lyrics_row(width: Nat, row: Nat, lines: List<&2, Lyrics.LineText>, +active: Nat, position: U32) -> String:
+  +index = Nat.add(Nat.sub(active, 3n), row)
+  lyric_text(List.get(&2, Lyrics.LineText, lines, index), Nat.is_eq(index, active), width, position)
+
+def detail_body(in_cover: Bool, image: Bool, width: Nat, +line: Nat, +cover: Nat, item: Maybe<&2, Catalog.Entry>, background: String) -> String:
+  match in_cover image:
+    case True{} True{}:
+      ""
+    case True{} False{}:
       Artwork.placeholder(Nat.is_eq(line, Nat.div(Nat.sub(cover, 1n), 2n)), width, background)
-    case _ _ _:
+    case _ _:
       metadata(width, Nat.sub(line, cover), item)
 
 def detail_row(width: Nat, +row: Nat, detail: Details) -> String:
   match detail:
-    case Details{item, +cover, image, background, _}:
+    case Details{_, _, _, _, _, ViewModel.LyricsView{lines, active, position}}:
+      lyrics_row(width, row, lines, active, position)
+    case Details{_, _, _, _, _, ViewModel.LyricsMessage{text}}:
+      lyric_text(Bool.pick(Maybe<&2, Lyrics.LineText>, Nat.is_eq(row, 0n), Some{Lyrics.LineText{text}}, None{}), False{}, width, 0)
+    case Details{item, +cover, image, background, _, ViewModel.LyricsOff{}}:
       detail_body(Nat.is_lt(row, cover), image, width, row, cover, item, background)
 
 def snapshot_favorites(menu: Menu.Snapshot) -> List<&2, Music.Track>:
@@ -345,8 +386,8 @@ def body(height: Nat, +row: Nat, +last: Nat, items: List<&2, Rows.Lane>, +column
 
 def spill_heading(+columns: Layout.Columns, last: Nat, overflow: String, +menu: Menu.Snapshot, +details: Details) -> String:
   match columns details:
-    case Layout.Columns{+left, +center, +right} Details{item, _, _, _, _}:
-      +occupied = Nat.is_lt(0n, right) && Maybe.is_some(&2, Catalog.Entry, item)
+    case Layout.Columns{+left, +center, +right} Details{item, _, _, _, _, lyrics}:
+      +occupied = Nat.is_lt(0n, right) && (ViewModel.lyrics_enabled(lyrics) || Maybe.is_some(&2, Catalog.Entry, item))
       width = Bool.pick(Nat, occupied, center, Nat.add(center, right))
       tail = Bool.pick(String, occupied, detail_row(right, 0n, details), "")
       menu_row(0n, last, left, menu) ++ fit_color(width, row_style(False{}, False{}), " " ++ overflow) ++ tail
@@ -376,19 +417,26 @@ def heading_notice(heading: String, +message: String, +status: String) -> String
 
 def player_rows(details: Details, geo: Panel.Geometry, audio: Panel.Bar, mouse: Mouse.State, regions: List<&2, Mouse.Region>, now: Nat) -> List<&2, String>:
   match details:
-    case Details{_, _, _, background, player_image}:
+    case Details{_, _, _, background, player_image, _}:
       Panel.render(geo, audio, mouse, regions, now, player_image, background)
 
-def normal(layout: Layout.Frame, view: ViewModel.View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, +status: String, now: Nat, +details: Details) -> List<&2, String>:
+def body_rows(+dashboard: Maybe<&2, Dashboard.DashboardView>, +content: Nat, +columns: Layout.Columns, +selected: Nat, +first: Nat, +items: List<&2, Catalog.Entry>, heading: String, +overflow: String, +menu: Menu.Snapshot, playing: Maybe<&2, Music.TrackId>, +details: Details, +width: Nat, +now: Nat) -> List<&2, String>:
+  match dashboard:
+    case Some{dash}:
+      Dashboard.render(dash, width, content, now)
+    case None{}:
+      content_rows(content, columns, selected, first, items, heading, overflow, menu, playing, details)
+
+def normal(layout: Layout.Frame, view: ViewModel.View, search_bg: String, geo: Panel.Geometry, mouse: Mouse.State, regions: List<&2, Mouse.Region>, +status: String, +now: Nat, +details: Details) -> List<&2, String>:
   match layout view:
-    case Layout.Frame{+width, _, +columns, Layout.Rows{top, content, _}} ViewModel.View{header, heading, +items, +selected, +first, +notice, audio, +menu, playing}:
+    case Layout.Frame{+width, _, +columns, Layout.Rows{top, content, _}} ViewModel.View{header, heading, +items, +selected, +first, +notice, audio, +menu, playing, +dashboard, _}:
       +top_layout = top_columns(width)
       +message = message_for(menu, notice, status)
       +overflow = message_overflow(top_layout, message)
       +heading_line = heading_notice(heading, message, status)
       List.concat(&2, String, [
         List.take(&2, String, [top_segments(top_layout, header, message, search_bg)], top),
-        content_rows(content, columns, selected, first, items, heading_line, overflow, menu, playing, details),
+        body_rows(dashboard, content, columns, selected, first, items, heading_line, overflow, menu, playing, details, width, now),
         player_rows(details, geo, audio, mouse, regions, now)])
 
 def small(height: Nat, +width: Nat) -> List<&2, String>:

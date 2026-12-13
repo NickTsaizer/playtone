@@ -40,6 +40,9 @@ def entity(id: String, kind: String) -> String:
 def playlist_browse(row: String) -> String:
   "{\"contents\":{\"twoColumnBrowseResultsRenderer\":{\"secondaryContents\":{\"sectionListRenderer\":{\"contents\":[" ++ shelf("musicPlaylistShelfRenderer", row) ++ "]}}}}}"
 
+def single_column_playlist(rows: String) -> String:
+  "{\"contents\":{\"singleColumnBrowseResultsRenderer\":{\"tabs\":[" ++ tab("{\"otherRenderer\":{}}," ++ shelf("musicPlaylistShelfRenderer", rows)) ++ "]}}}"
+
 def continuation_reply(rows: String) -> String:
   "{\"onResponseReceivedActions\":[{\"differentAction\":{}},{\"appendContinuationItemsAction\":{\"continuationItems\":[" ++ rows ++ "]}}]}"
 
@@ -201,6 +204,9 @@ def main() -> IO(Unit):
     +nested : String = "{\"continuationItemRenderer\":{\"continuationEndpoint\":{\"commandExecutorCommand\":{\"commands\":[{}, {\"continuationCommand\":{\"request\":\"CONTINUATION_REQUEST_TYPE_BROWSE\",\"token\":\"next-token\"}}]}}}}"
     +next : Catalog.Request = Catalog.ContinuePlaylist{Catalog.Continuation{"first-token"}}
     continued(Catalog.parse(playlist, playlist_browse(song(credit, fixed) ++ "," ++ marker)))
+    +artist_songs : Catalog.Request = Catalog.BrowsePlaylist{Catalog.PlaylistId{"VLOLAK5uy_artist_fixture"}, "ggMCCAI%3D"}
+    continued(Catalog.parse(artist_songs, single_column_playlist(song(credit, fixed) ++ "," ++ marker)))
+    rejected(Catalog.parse(artist_songs, single_column_playlist("{\"continuationItemRenderer\":{}}")))
     continued(Catalog.parse(next, continuation_reply(song(credit, fixed) ++ "," ++ nested)))
     verify_song(Catalog.parse(next, continuation_reply(song(credit, fixed))), 185)
     rejected(Catalog.parse(next, "{\"onResponseReceivedActions\":[]}"))

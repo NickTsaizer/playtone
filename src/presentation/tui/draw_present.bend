@@ -49,8 +49,7 @@ def render_prepared(prepared: Render.Prepared, update: Covers.Update) -> IO(Rend
          Covers.Update{+next, image, player_image, erase, draw}:
       +display : Tty.Display = Tty.Display{Tty.Backgrounds{black, default_bg}, mouse, supported, sent, next, app}
       +background = View.dim_background(black, default_bg)
-      +item = ViewModel.selected_entry(view)
-      job : RenderJob = RenderJob{app, size, view, background, geo, mouse, regions, notice, now, View.Details{item, rows, image, background, player_image}}
+      job : RenderJob = RenderJob{app, size, view, background, geo, mouse, regions, notice, now, View.Details{ViewModel.selected_entry(view), rows, image, background, player_image, ViewModel.view_lyrics(view)}}
       frame : Frame.Painted = paint_job(job)
       lease : Tty.Lease = Tty.Lease{device, saved, input, output, display}
       finish_render(Tty.pointer_change(display, regions), frame, painted, erase, draw ++ App.render(app), lease)

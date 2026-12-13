@@ -1,41 +1,20 @@
 import Base
-import ./json.bend as Json
-import ./library.bend as Library
-import ./safe_text.bend as Text
-import ./ytmusic.bend as Music
-
-type Commit is Data:
-  Saved{data: Library.Library, warning: String}
-  SaveFailed{cause: String}
-
-def optional(value: Maybe<&2, String>) -> String:
-  match value:
-    case Some{text}:
-      text
-    case None{}:
-      ""
-
-def optional_seconds(value: Maybe<&2, U32>) -> String:
-  match value:
-    case Some{seconds}:
-      U32.show(seconds)
-    case None{}:
-      ""
+import ../application/library_ports.bend as Ports
+import ../json.bend as Json
+import ../library.bend as Library
+import ../ytmusic.bend as Music
+import ./storage_io.bend as Storage
+import ./stored_track.bend as StoredTrack
 
 def quote_array(values: List<&2, String>) -> String:
   "[" ++ String.join(values, ",") ++ "]"
-
-def encode_track(track: Music.Track) -> String:
-  match track:
-    case Music.Track{Music.TrackId{id}, title, artist, _, album, duration}:
-      quote_array([Json.quote(id), Json.quote(title), Json.quote(artist), Json.quote(optional(album)), Json.quote(optional_seconds(duration))])
 
 def encoded_tracks(items: List<&2, Music.Track>) -> List<&2, String>:
   match items:
     case Nil{}:
       []
     case track <> rest:
-      encode_track(track) <> encoded_tracks(rest)
+      StoredTrack.encode(track) <> encoded_tracks(rest)
 
 def encode_artist(artist: Library.FavoriteArtist) -> String:
   match artist:
@@ -61,39 +40,6 @@ def encode(db: Library.Library) -> String:
     case Library.Library{next, liked, artists, items}:
       quote_array(["\"playtone-library-2\"", Json.quote(U32.show(next)), quote_array(encoded_tracks(liked)), quote_array(encoded_artists(artists)), quote_array(encoded_playlists(items))]) ++ "\n"
 
-def album(text: String) -> Maybe<&2, String>:
-  match text:
-    case "":
-      None{}
-    case value:
-      Some{value}
-
-def duration(text: String) -> Maybe<&2, Maybe<&2, U32>>:
-  match text:
-    case "":
-      Some{None{}}
-    case value:
-      do Maybe<&2, Maybe<&2, U32>>:
-        seconds : U32 <- U32.read(value)
-        return Some{seconds}
-
-def validated_track(ok: Bool, track: Music.Track) -> Maybe<&2, Music.Track>:
-  match ok:
-    case True{}:
-      Some{track}
-    case False{}:
-      None{}
-
-def decode_track(value: Json.Value) -> Maybe<&2, Music.Track>:
-  match value:
-    case Json.Array{Json.JsonText{id} <> Json.JsonText{title} <> Json.JsonText{artist} <> Json.JsonText{record} <> Json.JsonText{time} <> Nil{}}:
-      do Maybe<&2, Music.Track>:
-        seconds : Maybe<&2, U32> <- duration(time)
-        +track : Music.Track = Music.Track{Music.TrackId{id}, title, artist, None{}, album(record), seconds}
-        validated_track(Library.valid_track(track), track)
-    case _:
-      None{}
-
 def unique_track(track: Maybe<&2, Music.Track>, +previous: List<&2, Music.Track>) -> Maybe<&2, List<&2, Music.Track>>:
   match track:
     case None{}:
@@ -108,7 +54,7 @@ def decoded_tracks(values: List<&2, Json.Value>, state: Maybe<&2, List<&2, Music
     case Nil{} Some{items}:
       Some{List.reverse(&2, Music.Track, items)}
     case head <> rest Some{items}:
-      decoded_tracks(rest, unique_track(decode_track(head), items))
+      decoded_tracks(rest, unique_track(StoredTrack.decode(head), items))
 
 def decode_artist(value: Json.Value) -> Maybe<&2, Library.FavoriteArtist>:
   match value:
@@ -293,27 +239,20 @@ def load(directory: String) -> IO(Result<&2, &2, String, Library.Library>):
     file : Result<&1, &1, U32 & String, File> <- File.open(file_name(directory), "r")
     opened(file)
 
-def validate_path(valid: Bool, value: String, suffix: String) -> Result<&2, &2, String, String>:
-  match valid:
-    case True{}:
-      Done{value ++ suffix}
-    case False{}:
-      Fail{"Library requires an absolute XDG_DATA_HOME or HOME path without control characters."}
-
-def path(+value: String, suffix: String) -> Result<&2, &2, String, String>:
-  validate_path(String.starts_with(value, "/") && Text.has_no_controls(value), value, suffix)
+def data_path(value: String, suffix: String) -> Result<&2, &2, String, String>:
+  Storage.absolute_path(value, suffix, "Library requires an absolute XDG_DATA_HOME or HOME path without control characters.")
 
 def home_path(home: Result<&1, &1, U32 & String, String>) -> Result<&2, &2, String, String>:
   match home:
     case Done{value}:
-      path(value, "/.local/share/playtone")
+      data_path(value, "/.local/share/playtone")
     case Fail{(_, cause)}:
       Fail{"Could not locate the library: " ++ cause}
 
 def choose_nonempty(empty: Bool, value: String) -> IO(Result<&2, &2, String, String>):
   match empty:
     case False{}:
-      IO.pure(Result<&2, &2, String, String>, path(value, "/playtone"))
+      IO.pure(Result<&2, &2, String, String>, data_path(value, "/playtone"))
     case True{}:
       do IO<Result<&2, &2, String, String>>:
         home : Result<&1, &1, U32 & String, String> <- IO.get_env("HOME")
@@ -333,20 +272,6 @@ def directory() -> IO(Result<&2, &2, String, String>):
     xdg : Result<&1, &1, U32 & String, String> <- IO.get_env("XDG_DATA_HOME")
     choose_directory(xdg)
 
-def command_result(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> Result<&2, &2, String, String>:
-  match result:
-    case Done{(0, (out, _))}:
-      Done{out}
-    case Done{(status, (_, err))}:
-      Fail{"exit " ++ U32.show(status) ++ ": " ++ String.trim(err)}
-    case Fail{(_, cause)}:
-      Fail{cause}
-
-def command(program: String, args: List<String>) -> IO(Result<&2, &2, String, String>):
-  do IO<Result<&2, &2, String, String>>:
-    result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run(program, args, "", 8192, 5000)
-    return command_result(result)
-
 def with_cleanup(result: Result<&2, &2, String, String>, cause: String) -> Result<&2, &2, String, Unit>:
   match result:
     case Done{_}:
@@ -356,7 +281,7 @@ def with_cleanup(result: Result<&2, &2, String, String>, cause: String) -> Resul
 
 def discard(temporary: String, cause: String) -> IO(Result<&2, &2, String, Unit>):
   do IO<Result<&2, &2, String, Unit>>:
-    removed : Result<&2, &2, String, String> <- command("/usr/bin/rm", ["-f", "--", temporary])
+    removed : Result<&2, &2, String, String> <- Storage.command("/usr/bin/rm", ["-f", "--", temporary])
     return with_cleanup(removed, cause)
 
 def renamed(result: Result<&2, &2, String, String>, temporary: String) -> IO(Result<&2, &2, String, Unit>):
@@ -370,7 +295,7 @@ def synced(result: Result<&2, &2, String, String>, +temporary: String, destinati
   match result:
     case Done{_}:
       do IO<Result<&2, &2, String, Unit>>:
-        moved : Result<&2, &2, String, String> <- command("/usr/bin/mv", ["-T", "--", temporary, destination])
+        moved : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mv", ["-T", "--", temporary, destination])
         renamed(moved, temporary)
     case Fail{cause}:
       discard(temporary, "Could not sync library: " ++ cause)
@@ -380,7 +305,7 @@ def written(pair: File & Result<&1, &1, U32 & String, Unit>, +temporary: String,
     case (file, Done{_}):
       do IO<Result<&2, &2, String, Unit>>:
         File.close(file)
-        result : Result<&2, &2, String, String> <- command("/usr/bin/sync", ["--", temporary])
+        result : Result<&2, &2, String, String> <- Storage.command("/usr/bin/sync", ["--", temporary])
         synced(result, temporary, destination)
     case (file, Fail{(_, cause)}):
       do IO<Result<&2, &2, String, Unit>>:
@@ -408,63 +333,64 @@ def write_temporary(result: Result<&2, &2, String, String>, db: Library.Library,
 
 def persist(+directory: String, db: Library.Library) -> IO(Result<&2, &2, String, Unit>):
   do IO<Result<&2, &2, String, Unit>>:
-    temporary : Result<&2, &2, String, String> <- command("/usr/bin/mktemp", ["--", directory ++ "/.library.XXXXXXXXXX"])
+    temporary : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mktemp", ["--", directory ++ "/.library.XXXXXXXXXX"])
     write_temporary(temporary, db, file_name(directory))
 
-def published(result: Result<&2, &2, String, Unit>, db: Library.Library) -> Commit:
+def published(result: Result<&2, &2, String, Unit>, db: Library.Library) -> Ports.Commit:
   match result:
     case Done{_}:
-      Saved{db, ""}
+      Ports.Saved{db, ""}
     case Fail{cause}:
-      SaveFailed{cause}
+      Ports.SaveFailed{cause}
 
-def persist_update(result: Result<&2, &2, String, Library.Library>, directory: String) -> IO(Commit):
+def persist_update(result: Result<&2, &2, String, Library.Library>, directory: String) -> IO(Ports.Commit):
   match result:
     case Done{+db}:
-      do IO<Commit>:
+      do IO<Ports.Commit>:
         result : Result<&2, &2, String, Unit> <- persist(directory, db)
         return published(result, db)
     case Fail{cause}:
-      IO.pure(Commit, SaveFailed{cause})
+      IO.pure(Ports.Commit, Ports.SaveFailed{cause})
 
-def apply_update(result: Result<&2, &2, String, Library.Library>, directory: String, edit: Library.Command) -> IO(Commit):
+def apply_update(result: Result<&2, &2, String, Library.Library>, directory: String, edit: Library.Command) -> IO(Ports.Commit):
   match result:
     case Done{db}:
       persist_update(Library.apply(db, edit), directory)
     case Fail{cause}:
-      IO.pure(Commit, SaveFailed{cause})
+      IO.pure(Ports.Commit, Ports.SaveFailed{cause})
 
-def unlocked(result: Result<&2, &2, String, String>, committed: Commit) -> Commit:
+def unlocked(result: Result<&2, &2, String, String>, committed: Ports.Commit) -> Ports.Commit:
   match result committed:
     case Done{_} outcome:
       outcome
-    case Fail{cause} Saved{db, _}:
-      Saved{db, "Saved, but could not release library lock: " ++ cause}
-    case Fail{cause} SaveFailed{original}:
-      SaveFailed{original ++ "; could not release library lock: " ++ cause}
+    case Fail{cause} Ports.Saved{db, _}:
+      Ports.Saved{db, "Saved, but could not release library lock: " ++ cause}
+    case Fail{cause} Ports.SaveFailed{original}:
+      Ports.SaveFailed{original ++ "; could not release library lock: " ++ cause}
 
-def locked(lock: Result<&2, &2, String, String>, +directory: String, lock_path: String, edit: Library.Command) -> IO(Commit):
+def locked(lock: Result<&2, &2, String, String>, +directory: String, lock_path: String, edit: Library.Command) -> IO(Ports.Commit):
   match lock:
     case Done{_}:
-      do IO<Commit>:
+      do IO<Ports.Commit>:
         loaded : Result<&2, &2, String, Library.Library> <- load(directory)
-        committed : Commit <- apply_update(loaded, directory, edit)
-        released : Result<&2, &2, String, String> <- command("/usr/bin/rmdir", ["--", lock_path])
+        committed : Ports.Commit <- apply_update(loaded, directory, edit)
+        released : Result<&2, &2, String, String> <- Storage.command("/usr/bin/rmdir", ["--", lock_path])
         return unlocked(released, committed)
     case Fail{cause}:
-      IO.pure(Commit, SaveFailed{"Could not lock library: " ++ cause})
+      IO.pure(Ports.Commit, Ports.SaveFailed{"Could not lock library: " ++ cause})
 
-def lock_after(result: Result<&2, &2, String, String>, +directory: String, edit: Library.Command) -> IO(Commit):
+def lock_after(result: Result<&2, &2, String, String>, +directory: String, edit: Library.Command) -> IO(Ports.Commit):
   match result:
     case Done{_}:
-      do IO<Commit>:
+      do IO<Ports.Commit>:
         +lock_path : String = directory ++ "/.library-lock"
-        lock : Result<&2, &2, String, String> <- command("/usr/bin/mkdir", ["-m", "700", "--", lock_path])
+        lock : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mkdir", ["-m", "700", "--", lock_path])
         locked(lock, directory, lock_path, edit)
     case Fail{cause}:
-      IO.pure(Commit, SaveFailed{"Could not create library directory: " ++ cause})
+      IO.pure(Ports.Commit, Ports.SaveFailed{"Could not create library directory: " ++ cause})
 
-def update(+directory: String, edit: Library.Command) -> IO(Commit):
-  do IO<Commit>:
-    created : Result<&2, &2, String, String> <- command("/usr/bin/mkdir", ["-p", "-m", "700", "--", directory])
-    lock_after(created, directory, edit)
+def update(directory: String, edit: Library.Command) -> IO(Ports.Commit):
+  do IO<Ports.Commit>:
+    +path : String = directory
+    created : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mkdir", ["-p", "-m", "700", "--", path])
+    lock_after(created, path, edit)

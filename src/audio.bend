@@ -3,6 +3,8 @@ import Base
 def rate() -> U32:
   48000
 
+# Bend's runtime audio ring holds 4096 frames and silently drops writes past
+# its room, so high_water must stay below 4096; see the paced stream test.
 def high_water() -> U32:
   3840
 

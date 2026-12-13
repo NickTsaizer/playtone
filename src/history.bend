@@ -24,12 +24,16 @@ type Location is Data:
   BrowsePage{title: String}
   LocalPage{target: Library.Target}
   RecentPage{}
+  GroupRadioPage{title: String}
 
 type Page is Data:
   Page{location: Location, content: Content}
 
+type PageRef is Data:
+  PageRef{file: U32, pending: Maybe<&2, Nat>}
+
 type Trail is Data:
-  Trail{past: List<&2, Page>, active: Page, future: List<&2, Page>}
+  Trail{past: List<&2, PageRef>, active: Page, future: List<&2, PageRef>}
 
 type MoreRequest is Data:
   MoreRequest{next: Maybe<&2, Catalog.Continuation>, sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, radio_seen: List<&2, Music.TrackId>}
@@ -45,24 +49,14 @@ def current(trail: Trail) -> Page:
     case Trail{_, page, _}:
       page
 
-def back(trail: Trail) -> Trail:
-  match trail:
-    case Trail{before <> older, page, future}:
-      Trail{older, before, page <> future}
-    case unchanged:
-      unchanged
-
-def forward(trail: Trail) -> Trail:
-  match trail:
-    case Trail{past, page, after <> newer}:
-      Trail{page <> past, after, newer}
-    case unchanged:
-      unchanged
-
-def push(trail: Trail, page: Page) -> Trail:
-  match trail:
-    case Trail{past, active, _}:
-      Trail{active <> List.take(&2, Page, past, 63n), page, []}
+def pending_ticket(page: Page) -> Maybe<&2, Nat>:
+  match page:
+    case Page{_, Awaiting{ticket}}:
+      Some{ticket}
+    case Page{_, Found{_, _, _, _, Fetching{_, _, ticket, _, _, _}}}:
+      Some{ticket}
+    case _:
+      None{}
 
 def available(next: Maybe<&2, Catalog.Continuation>, seen: List<&2, String>, fill: Bool) -> Paging:
   match next:
@@ -223,18 +217,6 @@ def receive_page(page: Page, ticket: Nat, answer: Catalog.Search) -> Page:
     case other:
       other
 
-def receive_pages(pages: List<&2, Page>, +ticket: Nat, +answer: Catalog.Search) -> List<&2, Page>:
-  match pages:
-    case Nil{}:
-      []
-    case page <> rest:
-      receive_page(page, ticket, answer) <> receive_pages(rest, ticket, answer)
-
-def resolve(trail: Trail, +ticket: Nat, +answer: Catalog.Search) -> Trail:
-  match trail:
-    case Trail{past, active, future}:
-      Trail{receive_pages(past, ticket, answer), receive_page(active, ticket, answer), receive_pages(future, ticket, answer)}
-
 def songs(items: List<&2, Music.Track>) -> List<&2, Catalog.Entry>:
   match items:
     case Nil{}:
@@ -354,7 +336,7 @@ def wanted(paging: Paging, near_end: Bool, short: Bool) -> Maybe<&2, MoreRequest
     case _ _ _:
       None{}
 
-def stage_more(choice: Maybe<&2, MoreRequest>, +ticket: Nat, context: Location, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String, past: List<&2, Page>, future: List<&2, Page>) -> Maybe<&2, Staged>:
+def stage_more(choice: Maybe<&2, MoreRequest>, +ticket: Nat, context: Location, items: List<&2, Catalog.Entry>, index: Nat, first: Nat, notice: String, past: List<&2, PageRef>, future: List<&2, PageRef>) -> Maybe<&2, Staged>:
   match choice:
     case Some{MoreRequest{Some{+token}, _, _, _}}:
       +request : MoreRequest = MoreRequest{Some{token}, [], [], []}

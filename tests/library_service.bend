@@ -1,5 +1,7 @@
 import Base
+import ../src/application/library_ports.bend as Ports
 import ../src/application/library_service.bend as Service
+import ../src/infrastructure/library_repository.bend as Repository
 import ../src/library.bend as Library
 import ../src/ytmusic.bend as Music
 
@@ -40,20 +42,20 @@ def verify_saved_snapshot(+data: Library.Library, wanted_playlist: Bool, wanted_
     expect(Bool.pick(Bool, wanted_playlist, playlist_present, Bool.not(playlist_present)), "LibraryService did not publish its committed playlist snapshot.")
     expect(Bool.pick(Bool, wanted_favorite, favorite_present, Bool.not(favorite_present)), "LibraryService published an incorrect Favorites snapshot.")
 
-def verify_saved(result: Service.Commit, wanted_playlist: Bool, wanted_favorite: Bool) -> IO(Unit):
+def verify_saved(result: Ports.Commit, wanted_playlist: Bool, wanted_favorite: Bool) -> IO(Unit):
   match result:
-    case Service.Saved{+data, warning}:
+    case Ports.Saved{+data, warning}:
       do IO<Unit>:
         expect(String.is_empty(warning), "LibraryService reported a warning after a successful commit.")
         verify_saved_snapshot(data, wanted_playlist, wanted_favorite)
-    case Service.SaveFailed{cause}:
+    case Ports.SaveFailed{cause}:
       IO.die(Unit, 1, "LibraryService unexpectedly rejected a valid mutation: " ++ cause)
 
-def expect_rejected(result: Service.Commit) -> IO(Unit):
+def expect_rejected(result: Ports.Commit) -> IO(Unit):
   match result:
-    case Service.SaveFailed{_}:
+    case Ports.SaveFailed{_}:
       IO.pure(Unit, Unit{})
-    case Service.Saved{_, _}:
+    case Ports.Saved{_, _}:
       IO.die(Unit, 1, "LibraryService accepted the reserved Favorites playlist name.")
 
 def verify_final_data(+data: Library.Library) -> IO(Unit):
@@ -67,38 +69,40 @@ def verify_final_data(+data: Library.Library) -> IO(Unit):
     expect(favorite, "Favorites were not persisted.")
     expect(copied_track, "Copied playlist tracks were not persisted.")
 
-def loaded_final(result: Result<&2, &2, String, Library.Library>) -> IO(Unit):
+def loaded_final(result: Result<&2, &2, String, Service.Opened>) -> IO(Unit):
   match result:
-    case Done{+data}:
+    case Done{Service.Opened{_, +data}}:
       verify_final_data(data)
     case Fail{cause}:
       IO.die(Unit, 1, "LibraryService could not reload committed data: " ++ cause)
 
-def verify_empty(result: Result<&2, &2, String, Library.Library>) -> IO(Unit):
+def verify_empty(result: Result<&2, &2, String, Service.Opened>, expected_directory: String) -> IO(Unit):
   match result:
-    case Done{data}:
-      expect(Nat.is_eq(Library.total(data), 0n), "A new Library was not empty.")
+    case Done{Service.Opened{directory, data}}:
+      do IO<Unit>:
+        expect(String.eq(directory, expected_directory), "LibraryService lost the repository directory.")
+        expect(Nat.is_eq(Library.total(data), 0n), "A new Library was not empty.")
     case Fail{cause}:
       IO.die(Unit, 1, "LibraryService could not load an empty repository: " ++ cause)
 
 def suite(+directory: String) -> IO(Unit):
   do IO<Unit>:
-    initial : Result<&2, &2, String, Library.Library> <- Service.load(directory)
-    verify_empty(initial)
+    initial : Result<&2, &2, String, Service.Opened> <- Service.open(~Repository.load, Done{directory})
+    verify_empty(initial, directory)
 
-    created : Service.Commit <- Service.update(directory, Library.CreatePlaylist{"Mix"})
+    created : Ports.Commit <- Repository.update(directory, Library.CreatePlaylist{"Mix"})
     verify_saved(created, True{}, False{})
 
-    favorite : Service.Commit <- Service.update(directory, Library.ToggleLiked{track("AAAAAAAAAAA", "A")})
+    favorite : Ports.Commit <- Repository.update(directory, Library.ToggleLiked{track("AAAAAAAAAAA", "A")})
     verify_saved(favorite, True{}, True{})
 
-    rejected : Service.Commit <- Service.update(directory, Library.CreatePlaylist{"Favorites"})
+    rejected : Ports.Commit <- Repository.update(directory, Library.CreatePlaylist{"Favorites"})
     expect_rejected(rejected)
 
-    copied : Service.Commit <- Service.update(directory, Library.CopyPlaylist{"Mix", [track("BBBBBBBBBBB", "B")]})
+    copied : Ports.Commit <- Repository.update(directory, Library.CopyPlaylist{"Mix", [track("BBBBBBBBBBB", "B")]})
     verify_saved(copied, True{}, True{})
 
-    reloaded : Result<&2, &2, String, Library.Library> <- Service.load(directory)
+    reloaded : Result<&2, &2, String, Service.Opened> <- Service.open(~Repository.load, Done{directory})
     loaded_final(reloaded)
     IO.print("LibraryService integration tests passed.")
 

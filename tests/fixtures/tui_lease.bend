@@ -1,4 +1,5 @@
 import Base
+import ../../src/catalog.bend as Catalog
 import ../../src/keys.bend as Keys
 import ../../src/layout.bend as Layout
 import ../../src/terminal.bend as Terminal
@@ -85,5 +86,5 @@ def main() -> IO(Unit):
   do IO<Unit>:
     input : File <- TerminalIO.open_stream("/dev/stdin", "r", "input")
     output : File <- TerminalIO.open_stream("/dev/stdout", "a", "output")
-    lease : Result<&2, &1, String, Tty.Lease> <- Tty.acquire(input, output)
+    lease : Result<&2, &1, String, Tty.Lease> <- Tty.acquire(input, output, Catalog.Ipv4{})
     start(lease)

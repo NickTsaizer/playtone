@@ -26,6 +26,8 @@ type Workflow is Data:
   RestartRun{}
   InterruptRun{}
   PlaybackRun{}
+  LyricsRun{kitty: Bool}
+  CancelOpenRun{}
   MouseRun{}
   MotionRun{}
   CacheExactRun{}
@@ -129,6 +131,8 @@ def second_open_gate(workflow: Workflow, +data: String) -> String:
     case CacheQuitRun{}:
       data ++ ".fill-gate"
     case MouseRun{}:
+      data ++ ".seek-gate"
+    case CancelOpenRun{}:
       data ++ ".seek-gate"
     case _:
       ""
@@ -261,7 +265,12 @@ def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
     cue : File <- send_and_wait(highlighted, log, Terminal.csi("B"), "ID: ABCDEFGHIJK")
     artist : File <- send_and_wait(cue, log, mouse_click("20", "5") ++ mouse_click("78", "3"), "ID: ZYXWVUTSRQP")
     await(log, selected ++ fixture_track("◎", "лето 界"))
-    search_again : File <- send_and_wait(artist, log, Terminal.csi("D"), "ID: UCabcdefghijklmnopqrstuv")
+    +everything : String = selected ++ "  → Everything from "
+    more : File <- send_and_wait(artist, log, Terminal.csi("B"), everything)
+    artist_songs : File <- send_and_wait(more, log, "\r", "ID: ARTISTS0001")
+    await(log, "Artist Next Song")
+    artist_again : File <- send_and_wait(artist_songs, log, Terminal.csi("D"), everything)
+    search_again : File <- send_and_wait(artist_again, log, Terminal.csi("D"), "ID: UCabcdefghijklmnopqrstuv")
     playlist : File <- send_and_wait(search_again, log, Terminal.csi("F"), "ID: VLPLexample")
     await(log, empty_lane(8n, "", selected))
     await(log, Frame.position(9n) ++ String.repeat(" ", 19n) ++ Terminal.csi("0m") ++ selected ++ " ≅ Fixture Playlist")
@@ -286,7 +295,7 @@ def search_and_resize(input: File, +log: String, tty: String) -> IO(File):
     +nav_search : String = "≪ " ++ Terminal.csi("90m") ++ "≫" ++ Terminal.csi("39m") ++ "  " ++ black ++ "  " ++ Terminal.csi("90m") ++ "⌕ " ++ Terminal.csi("37m") ++ "ipv4-eof"
     expect(String.contains(frame, " ≡ playtone" ++ String.repeat(" ", 19n) ++ nav_search), "New branch kept Forward available or moved the centered search field.")
     trace : String <- snapshot(log ++ ".curl")
-    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 26n), "Back or Forward reran a catalog request, or retries exceeded their cap.")
+    expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(trace))), 28n), "Back or Forward reran a catalog request, or retries exceeded their cap.")
 
     back_clicked : File <- send_and_wait(branch, log, mouse_click("31", "1"), "ID: LMNOPQRSTUV")
     forward_clicked : File <- send_and_wait(back_clicked, log, mouse_click("33", "1"), "Artists: YouTube Music search failed")
@@ -381,19 +390,21 @@ def covered_playhead(parts: List<&2, String>) -> Maybe<&2, U32>:
     case Nil{}:
       None{}
 
-def playhead(+frame: String, rest: List<&2, String>) -> Maybe<&2, U32>:
-  match frame:
-    case "[34;1H":
-      covered_playhead(rest)
-    case _:
-      clock_at(frame, "[34;1H ")
-
 def latest(earlier: Maybe<&2, U32>, next: Maybe<&2, U32>) -> Maybe<&2, U32>:
   match next:
     case Some{seconds}:
       Some{seconds}
     case None{}:
       earlier
+
+def playhead(+frame: String, rest: List<&2, String>) -> Maybe<&2, U32>:
+  match frame:
+    case "[34;1H":
+      covered_playhead(rest)
+    case "[33;1H":
+      covered_playhead(rest)
+    case _:
+      latest(clock_at(frame, "[34;1H "), clock_at(frame, "[33;1H "))
 
 def last_playhead(frames: List<&2, String>, previous: Maybe<&2, U32>) -> Maybe<&2, U32>:
   match frames:
@@ -411,6 +422,19 @@ def verify_seek(before: Maybe<&2, U32>, after: Maybe<&2, U32>) -> IO(Unit):
 
 def log_playhead(log: String) -> Maybe<&2, U32>:
   last_playhead(String.split(log, Char.from_u32(27)), None{})
+
+def wait_playhead(fuel: Nat, reached: Bool, +log: String, +at: Nat, +seconds: U32) -> IO(Unit):
+  match fuel reached:
+    case _ True{}:
+      IO.pure(Unit, Unit{})
+    case 0n False{}:
+      IO.die(Unit, 1, "Playback did not reach " ++ U32.show(seconds) ++ " seconds.")
+    case 1n+left False{}:
+      do IO<Unit>:
+        text : String <- snapshot(log)
+        now : U32 = Maybe.default(&2, U32, log_playhead(String.drop(text, at)), 0)
+        ready : Bool <- pause_if_missing(U32.is_ge(now, seconds))
+        wait_playhead(left, ready, log, at, seconds)
 
 def button_mark(style: String, glyph: String) -> String:
   Terminal.csi(style) ++ " " ++ glyph ++ " " ++ Terminal.csi("0m")
@@ -430,6 +454,23 @@ def send_playing(input: File, +log: String, command: String, title: String) -> I
     wait_log(600n, False{}, log, face_mark("⏸"), at)
     return sent
 
+def browse_while_playing(input: File, +log: String) -> IO(File):
+  do IO<File>:
+    results : File <- send_and_wait(input, log, "/" ++ erase(String.length("direct-ipv4")) ++ "tui-fixture\r", "ID: UCabcdefghijklmnopqrstuv")
+    playlist : File <- send_and_wait(results, log, mouse_click("30", "9") ++ mouse_click("30", "9"), "ID: PLTRACK1234")
+    playing : File <- send_playing(playlist, log, "\r", "Playlist Song")
+    artist_results : File <- send_and_wait(playing, log, "/" ++ erase(String.length("tui-fixture")) ++ "tui-fixture\r", "ID: UCabcdefghijklmnopqrstuv")
+    artist : File <- send_and_wait(artist_results, log, "\r", "ID: ZYXWVUTSRQP")
+    more : File <- send_and_wait(artist, log, Terminal.csi("B"), "→ Everything from")
+    songs : File <- send_and_wait(more, log, "\r", "ID: ARTISTS0001")
+    shuffled : File <- send_and_wait(songs, log, "S", Terminal.csi("32m") ++ "⇄")
+    smart : File <- send_and_wait(shuffled, log, "S", Terminal.csi("36m") ++ "⇄✦")
+    ordered : File <- send_and_wait(smart, log, "S", Terminal.csi("90m") ++ "⇄")
+    repeated : File <- send_and_wait(ordered, log, "R", Terminal.csi("32m") ++ "↻")
+    cleared : File <- send_and_wait(repeated, log, "RR", Terminal.csi("90m") ++ "↻")
+    next : File <- send_playing(cleared, log, "]", "Middle Song")
+    send(next, "q")
+
 def playback(input: File, +log: String) -> IO(File):
   do IO<File>:
     selected : File <- first_song(input, log)
@@ -448,7 +489,26 @@ def playback(input: File, +log: String) -> IO(File):
     next : File <- send_playing(browsing, log, "]", "Second Song")
     previous : File <- send_playing(next, log, "[", "First Song")
     stopped : File <- send_and_wait(previous, log, "s", face_mark("▶"))
-    send(stopped, "q")
+    browse_while_playing(stopped, log)
+
+def early_buffered(parts: List<&2, String>, +seconds: Maybe<&2, U32>) -> Bool:
+  match parts:
+    case Nil{}:
+      False{}
+    case +part <> +rest:
+      ((String.starts_with(part, "[90m╶") || String.starts_with(part, "[90m─")) && U32.is_lt(Maybe.default(&2, U32, seconds, 10), 10)) || early_buffered(rest, latest(seconds, playhead(part, rest)))
+
+def wait_early_buffered(fuel: Nat, seen: Bool, +log: String) -> IO(Unit):
+  match fuel seen:
+    case _ True{}:
+      IO.pure(Unit, Unit{})
+    case 0n False{}:
+      IO.die(Unit, 1, "The seek bar did not show downloaded audio before ten seconds of playback.")
+    case 1n+left False{}:
+      do IO<Unit>:
+        text : String <- snapshot(log)
+        found : Bool <- pause_if_missing(early_buffered(String.split(text, Char.from_u32(27)), None{}))
+        wait_early_buffered(left, found, log)
 
 def same_playhead(second: Maybe<&2, U32>, target: U32) -> Bool:
   match second:
@@ -532,7 +592,7 @@ def mouse_panel(input: File, +log: String, data: String) -> IO(File):
     list_keyboard_closed : File <- send_and_wait(list_keyboard_menu, log, SCon{Char.from_u32(27), ""}, "Results")
     list_mouse_menu : File <- send_and_wait(list_keyboard_closed, log, mouse_right_click("40", "6"), "Add to Favorites")
     list_mouse_closed : File <- send_and_wait(list_mouse_menu, log, SCon{Char.from_u32(27), ""}, "First Song")
-    +placeholder : String = mouse_click("92", "32") ++ mouse_click("94", "32")
+    +placeholder : String = mouse_click("93", "32") ++ mouse_click("95", "32")
     captured : File <- send_and_wait(list_mouse_closed, log, placeholder ++ Terminal.csi("<0;98;32M"), Palette.sequence("22;>pointer"))
     send(captured, "q")
 
@@ -587,10 +647,22 @@ def await_file(fuel: Nat, seen: Bool, +path: String, +threshold: U32) -> IO(Unit
 def cache_file(data: String, suffix: String) -> String:
   data ++ ".cache/playtone/ABCDEFGHIJK" ++ suffix
 
-def start_cache(selected: File, log: String, data: String) -> IO(File):
+def cancel_open(input: File, +log: String, data: String) -> IO(File):
+  do IO<File>:
+    selected : File <- first_song(input, log)
+    playing : File <- send_playing(selected, log, "\r", "First Song")
+    paused : File <- send_and_wait(playing, log, " ", face_mark("▶"))
+    seeking : File <- send(paused, ".")
+    await_file(150n, False{}, data ++ ".seek-gate.waiting", 1)
+    next : File <- send_playing(seeking, log, "]", "Second Song")
+    send(next, "q")
+
+def start_cache(selected: File, +log: String, data: String) -> IO(File):
   do IO<File>:
     playing : File <- send_playing(selected, log, "\r", "First Song")
     await_file(550n, False{}, cache_file(data, ".part"), 0)
+    before : String <- snapshot(log)
+    wait_log(1800n, False{}, log, "0:11", String.length(before))
     return playing
 
 def skip_during_fill(input: File, +log: String, +data: String) -> IO(File):
@@ -737,6 +809,55 @@ def unchanged_footer(+log: String, before: String, kitty: Bool, erase: String, l
     +delta : String = String.drop(after, String.length(before))
     expect(Bool.not(String.contains(delta, erase) || String.contains(delta, footer_image(kitty))), label)
 
+def lyrics_after_switch(parts: List<&2, String>, +switched: Bool) -> Bool:
+  match parts:
+    case Nil{}:
+      switched
+    case +part <> rest:
+      Bool.not(switched && String.contains(part, "Karaoke")) && lyrics_after_switch(rest, switched || String.contains(part, "Second Song ∙ Fixture Artist"))
+
+def lyrics_panel(input: File, +kitty: Bool, +log: String) -> IO(File):
+  do IO<File>:
+    await(log, Graphics.probe())
+    +reply : String = Bool.pick(String, kitty, Graphics.kitty("i=31;OK"), "") ++ Terminal.csi("?64;1;4;22c") ++ Terminal.csi("?1;0;16S") ++ Terminal.csi("6;20;10t")
+    ready : File <- send(input, reply)
+    selected : File <- first_song(ready, log)
+    +image : String = Graphics.cursor(2n, 79n) ++ cover_image(kitty)
+    await(log, image)
+    playing : File <- send_playing(selected, log, "\r", "First Song")
+    wait_early_buffered(150n, False{}, log)
+    await(log, footer_image(kitty))
+    wait_playhead(150n, False{}, log, 0n, 2)
+    paused : File <- send_and_wait(playing, log, " ", face_mark("▶"))
+    +paused_log : String <- snapshot(log)
+    +seek_row : String = Bool.pick(String, kitty, "34", "33")
+    rewound : File <- send_and_wait(paused, log, mouse_click("17", seek_row), " 0:00 ")
+    wait_log(150n, False{}, log, face_mark("▶"), String.length(paused_log))
+    +before : String <- snapshot(log)
+    +remove_player : String <- erase_footer(kitty, before)
+    +toggle : String = mouse_click("94", Bool.pick(String, kitty, "32", "31"))
+    lyrics : File <- send_and_wait(rewound, log, toggle, Terminal.csi("92m") ++ "Karaoke ")
+    +initial : String <- snapshot(log)
+    +delta : String = String.drop(initial, String.length(before))
+    expect(String.contains(delta, erase_cover(kitty)) && Bool.not(String.contains(delta, image) || String.contains(delta, "Ignored legacy verse")), "Lyrics did not replace the selected cover and use the word-synced text.")
+    unchanged_footer(log, before, kitty, remove_player, "Opening lyrics changed the player cover.")
+    restored : File <- send_and_wait(lyrics, log, toggle, image)
+    unchanged_footer(log, initial, kitty, remove_player, "Closing lyrics changed the player cover.")
+
+    again : File <- send_and_wait(restored, log, toggle, Terminal.csi("92m") ++ "Karaoke ")
+    +selected_before : String <- snapshot(log)
+    selected_second : String = Terminal.bg_index(6) ++ Terminal.csi("30m") ++ Terminal.csi("1m") ++ fixture_track("◎", "Second Song")
+    second : File <- send_and_wait(again, log, Terminal.csi("B"), selected_second)
+    sought : File <- send_and_wait(second, log, mouse_click("19", seek_row), Terminal.csi("92m") ++ "spotlight")
+    +synced : String <- snapshot(log)
+    expect(Bool.not(String.contains(String.drop(synced, String.length(selected_before)), "ID: LMNOPQRSTUV")), "Changing selection restored metadata over the playing song's lyrics.")
+    next : File <- send_and_wait(sought, log, "]", "Second fixture verse")
+    updated : String <- snapshot(log)
+    changed : String = String.drop(updated, String.length(synced))
+    expect(lyrics_after_switch(String.split(changed, Char.from_u32(27)), False{}), "Lyrics did not follow the playing track after Next.")
+    metadata : File <- send_and_wait(next, log, toggle, "ID: LMNOPQRSTUV")
+    send(metadata, "q")
+
 def cover_panel(input: File, +kitty: Bool, +log: String, tty: String, +data: String) -> IO(File):
   do IO<File>:
     +at : String = Graphics.cursor(2n, 79n)
@@ -851,15 +972,14 @@ def await_lookup(needed: Bool, log: String) -> IO(Unit):
 def offline_cache(input: File, +log: String, +has_cover: Bool, +recover: Bool) -> IO(File):
   do IO<File>:
     ready : File <- send(input, Graphics.kitty("i=31;OK") ++ Terminal.csi("6;20;10t"))
-    recent : File <- send_and_wait(ready, log, mouse_click("6", "30"), "|⟳ History")
-    selected : File <- send_and_wait(recent, log, Terminal.csi("B"), "ID: ABCDEFGHIJK")
-    opened : File <- send(selected, "\r")
+    recent : File <- send_and_wait(ready, log, mouse_click("6", "30"), "ID: ABCDEFGHIJK")
+    await(log, "|⟳ History")
     await(log, "Fixture LP")
     await(log, "Duration: 3:05")
     +detail : String = Graphics.cursor(2n, 79n) ++ cover_image(True{})
     await(log, Bool.pick(String, has_cover && Bool.not(recover), detail, cover_placeholder(Terminal.bg_index(0))))
     curl_count(log, 0n, "Selecting History tried to look up cover art before playback.")
-    playing : File <- send_playing(opened, log, "\r", "First Song")
+    playing : File <- send_playing(recent, log, "\r", "First Song")
     await(log, Bool.pick(String, has_cover, footer_image(True{}), footer_placeholder_border(31n, Terminal.bg_index(0))))
     await(log, Bool.pick(String, has_cover, detail, cover_placeholder(Terminal.bg_index(0))))
     await_lookup(recover || Bool.not(has_cover), log)
@@ -1013,20 +1133,25 @@ def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, +data: S
     case RetryFaultRun{}:
       do IO<File>:
         selected : File <- first_song(pipe, log)
-        failed : File <- send_and_wait(selected, log, "\r", "Playback error: yt-dlp")
+        advanced : File <- send_and_wait(selected, log, "\r", "Second Song ∙ Fixture Artist")
+        failed : File <- send_and_wait(advanced, log, "", "Playback error: yt-dlp")
         attempts : String <- snapshot(data ++ ".resolve-log")
-        expect(Nat.is_eq(String.length(attempts), 6n), "Audio lookup did not stop after five retries.")
+        expect(Nat.is_eq(String.length(attempts), 6n), "Audio lookup did not stop after three attempts per track.")
         +errors : String <- snapshot(data ++ ".state/playtone/errors.log")
-        expect(String.contains(errors, "yt-dlp track ABCDEFGHIJK: yt-dlp could not resolve audio (exit 1)") && String.contains(errors, "Fixture diagnostic beyond the terminal notice."), "Fullscreen resolver failure lost the track ID or multiline stderr.")
-        expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(errors))), 6n), "Resolver attempts were logged more or less than once.")
+        expect(String.contains(errors, "yt-dlp track ABCDEFGHIJK: yt-dlp could not resolve audio (exit 1)") && String.contains(errors, "yt-dlp track LMNOPQRSTUV: yt-dlp could not resolve audio (exit 1)") && String.contains(errors, "Fixture diagnostic beyond the terminal notice."), "Fullscreen resolver failures lost a track ID or multiline stderr.")
+        expect(Nat.is_eq(List.length(&2, String, String.lines(String.trim_end(errors))), 6n), "Resolver attempts were logged more or less than once per attempt.")
         expect(Bool.not(String.contains(errors, "private-fixture")), "The error log retained a signed URL, cookie, or resolver stdout.")
         text : String <- snapshot(log)
-        expect(Bool.not(String.contains(text, "Second Song ∙ Fixture Artist")), "Playback failure advanced the queue.")
+        expect(String.contains(text, "Second Song ∙ Fixture Artist"), "Playback failure did not advance the queue.")
         send(failed, "q")
     case InterruptRun{}:
       send(pipe, SCon{Char.from_u32(3), ""})
     case PlaybackRun{}:
       playback(pipe, log)
+    case LyricsRun{kitty}:
+      lyrics_panel(pipe, kitty, log)
+    case CancelOpenRun{}:
+      cancel_open(pipe, log, data)
     case MouseRun{}:
       mouse_panel(pipe, log, data)
     case MotionRun{}:
@@ -1043,7 +1168,7 @@ def exercise(workflow: Workflow, pipe: File, +log: String, tty: String, +data: S
         selected : File <- first_song(pipe, log)
         playing : File <- send_playing(selected, log, "\r", "First Song")
         before : String <- snapshot(log)
-        wait_log(1800n, False{}, log, "0:11", String.length(before))
+        wait_playhead(1800n, False{}, log, String.length(before), 11)
         send(playing, "q")
     case CacheSkipRun{}:
       skip_during_fill(pipe, log, data)
@@ -1087,10 +1212,30 @@ def initial_screen(workflow: Workflow) -> String:
     case _:
       footer_placeholder_border(31n, Terminal.bg_index(0))
 
+def match_stamp(pair: File & Result<&1, &1, U32 & String, List<&2, U32>>) -> IO(Unit):
+  match pair:
+    case (file, Done{0 <> 0 <> 0 <> 0 <> 0 <> 0 <> 0 <> 0 <> Nil{}}):
+      File.close(file)
+    case (file, _):
+      do IO<Unit>:
+        File.close(file)
+        IO.die(Unit, 1, "An unqualified play was added to Recently Played or has an invalid cache header.")
+
+def no_play_stamp(opened: Result<&1, &1, U32 & String, File>) -> IO(Unit):
+  match opened:
+    case Fail{(2, _)}:
+      IO.pure(Unit, Unit{})
+    case Fail{(code, cause)}:
+      IO.die(Unit, code, cause)
+    case Done{file}:
+      do IO<Unit>:
+        pair : File & Result<&1, &1, U32 & String, List<&2, U32>> <- File.read_at(file, 44, 8)
+        match_stamp(pair)
+
 def not_played(data: String) -> IO(Unit):
   do IO<Unit>:
-    history : Maybe<&2, U32> <- bytes_at(cache_file(data, ".wav"))
-    expect(Bool.not(at_least(history, 0)), "An unqualified play was added to Recently Played.")
+    entry : Result<&1, &1, U32 & String, File> <- File.open(cache_file(data, ".wav"), "r")
+    no_play_stamp(entry)
 
 def after_exit(workflow: Workflow, +data: String) -> IO(Unit):
   match workflow:
@@ -1351,14 +1496,46 @@ def app_menu_workflows(+binary: String, +fixtures: String, +scratch: String) -> 
     +after : String <- snapshot(file)
     expect(String.eq(before, after) && Bool.not(String.contains(after, "Duplicate title")), "Reimport changed stored memberships or metadata.")
 
+def cancel_open_workflow(binary: String, fixtures: String, +data: String) -> IO(Unit):
+  do IO<Unit>:
+    make_audio(data ++ ".wav", "16")
+    test(Setup{binary, fixtures, data ++ ".fifo", data ++ ".log", data ++ ".tty", data}, CancelOpenRun{})
+
+def lyrics_case(+binary: String, fixtures: String, +data: String, kitty: Bool) -> IO(Unit):
+  do IO<Unit>:
+    make_audio(data ++ ".wav", "64")
+    make_cover(data)
+    release_gate(data ++ ".cover-go")
+    release_gate(data ++ ".cover-second-go")
+    test(Setup{binary, fixtures, data ++ ".fifo", data ++ ".log", data ++ ".tty", data}, LyricsRun{kitty})
+
+def lyrics_workflow(+binary: String, +fixtures: String, +data: String) -> IO(Unit):
+  do IO<Unit>:
+    lyrics_case(binary, fixtures, data ++ "-kitty", True{})
+    lyrics_case(binary, fixtures, data ++ "-sixel", False{})
+
 def args(args: List<String>) -> IO(Unit):
   match args:
+    case _ <> binary <> fixtures <> scratch <> "--lyrics" <> Nil{}:
+      do IO<Unit>:
+        lyrics_workflow(binary, fixtures, scratch ++ "/lyrics")
+        IO.print("LRCLIB lyrics PTY integration test passed.")
     case _ <> binary <> fixtures <> +scratch <> "--library-click" <> Nil{}:
       do IO<Unit>:
         +data : String = scratch ++ "/data"
         test(Setup{binary, fixtures, scratch ++ "/normal.fifo", scratch ++ "/normal.log", scratch ++ "/normal.tty", data}, NormalRun{})
         test(Setup{binary, fixtures, scratch ++ "/restart.fifo", scratch ++ "/restart.log", scratch ++ "/restart.tty", data}, RestartRun{})
         IO.print("Library single-click PTY integration tests passed.")
+    case _ <> binary <> fixtures <> +scratch <> "--audio-engine" <> Nil{}:
+      do IO<Unit>:
+        +play : String = scratch ++ "/playback"
+        make_audio(play ++ ".wav", "16")
+        test(Setup{binary, fixtures, play ++ ".fifo", play ++ ".log", play ++ ".tty", play}, PlaybackRun{})
+        cancel_open_workflow(binary, fixtures, scratch ++ "/cancel-open")
+        +sink : String = scratch ++ "/sink-failure"
+        make_audio(sink ++ ".wav", "16")
+        test(Setup{binary, fixtures, sink ++ ".fifo", sink ++ ".log", sink ++ ".tty", sink}, SinkFailureRun{})
+        IO.print("AudioEngine playback PTY integration tests passed.")
     case _ <> binary <> fixtures <> scratch <> "--app-menu" <> Nil{}:
       app_menu_workflows(binary, fixtures, scratch)
     case _ <> binary <> fixtures <> +scratch <> "--playlist-copy" <> Nil{}:
@@ -1412,6 +1589,8 @@ def args(args: List<String>) -> IO(Unit):
         test(Setup{binary, fixtures, scratch ++ "/interrupt.fifo", scratch ++ "/interrupt.log", scratch ++ "/interrupt.tty", data}, InterruptRun{})
         make_audio(data ++ ".wav", "16")
         test(Setup{binary, fixtures, scratch ++ "/playback.fifo", scratch ++ "/playback.log", scratch ++ "/playback.tty", data}, PlaybackRun{})
+        cancel_open_workflow(binary, fixtures, scratch ++ "/cancel-open")
+        lyrics_workflow(binary, fixtures, scratch ++ "/lyrics")
         +mouse_data : String = scratch ++ "/mouse-data"
         make_audio(mouse_data ++ ".wav", "16")
         test(Setup{binary, fixtures, scratch ++ "/mouse.fifo", scratch ++ "/mouse.log", scratch ++ "/mouse.tty", mouse_data}, MouseRun{})

@@ -1,10 +1,10 @@
 import Base
 import ../catalog.bend as Catalog
-import ../catalog_io.bend as CatalogIO
+import ./catalog_ports.bend as Ports
 import ../playlist_copy.bend as PlaylistCopy
 import ../track_group.bend as Groups
 import ../ytmusic.bend as Music
-import ./radio_coordinator.bend as RadioCoordinator
+import ../radio_service.bend as RadioService
 
 type Job is Data:
   SearchJob{query: String}
@@ -49,55 +49,55 @@ def copy_reply(ticket: Nat, title: String, result: PlaylistCopy.Load) -> Reply:
     case PlaylistCopy.Failed{family, cause}:
       CopyResult{ticket, family, title, Fail{cause}}
 
-def fetch(job: Job, +address: Catalog.AddressFamily, ticket: Nat) -> IO(Reply):
+def fetch_job(~fetch: Ports.Fetch(), job: Job, +address: Catalog.AddressFamily, ticket: Nat) -> IO(Reply):
   match job:
     case SearchJob{query}:
       do IO<Reply>:
-        result : Catalog.Search <- CatalogIO.full_search(query, address)
+        result : Catalog.Search <- fetch(Ports.SearchAll{query}, address)
         return CatalogResult{ticket, address, result}
     case BrowseJob{request}:
       do IO<Reply>:
-        result : Catalog.Search <- CatalogIO.load(request, address)
+        result : Catalog.Search <- fetch(Ports.Page{request}, address)
         return CatalogResult{ticket, address, result}
     case CopyJob{id, title}:
       do IO<Reply>:
-        result : PlaylistCopy.Load <- PlaylistCopy.load(id, address)
+        result : PlaylistCopy.Load <- PlaylistCopy.load(~fetch, id, address)
         return copy_reply(ticket, title, result)
     case RecommendationJob{mode, group, artist_id, title}:
       do IO<Reply>:
-        result : Catalog.Search <- RadioCoordinator.fetch_recommendation(mode, group, artist_id, title, address)
+        result : Catalog.Search <- RadioService.fetch_recommendation(~fetch, mode, group, artist_id, title, address)
         return CatalogResult{ticket, address, result}
     case RadioMoreJob{sources, blocked}:
       do IO<Reply>:
-        result : Catalog.Search <- RadioCoordinator.fetch_continuation(sources, blocked, address)
+        result : Catalog.Search <- RadioService.fetch_radio_continuation(~fetch, sources, blocked, address)
         return CatalogResult{ticket, address, result}
 
-def search_job(ticket: Nat, job: Job, family: Maybe<&2, Catalog.AddressFamily>, replies: Chan(Reply)) -> IO(Unit):
+def search_job(~fetch: Ports.Fetch(), ticket: Nat, job: Job, family: Maybe<&2, Catalog.AddressFamily>, replies: Chan(Reply)) -> IO(Unit):
   do IO<Unit>:
     address : Catalog.AddressFamily <- search_family(family)
-    reply : Reply <- fetch(job, address, ticket)
+    reply : Reply <- fetch_job(~fetch, job, address, ticket)
     Result<&1, &1, Reply, Unit> <- Chan.send(Reply, replies, reply)
     return Unit{}
 
-def start(+ticket: Nat, job: Job, state: State) -> IO(State):
+def start(~fetch: Ports.Fetch(), +ticket: Nat, job: Job, state: State) -> IO(State):
   match state:
     case State{+family, _, +replies}:
       do IO<State>:
-        IO.spawn(Unit, search_job(ticket, job, family, replies))
+        IO.spawn(Unit, search_job(~fetch, ticket, job, family, replies))
         return State{family, Catalog.PendingSearch{ticket}, replies}
 
-def submit_with_ticket(ticket: Maybe<&2, Nat>, job: Job, state: State) -> IO(State & Maybe<&2, Nat>):
+def submit_with_ticket(~fetch: Ports.Fetch(), ticket: Maybe<&2, Nat>, job: Job, state: State) -> IO(State & Maybe<&2, Nat>):
   match ticket:
     case Some{+generation}:
       do IO<State & Maybe<&2, Nat>>:
-        next : State <- start(generation, job, state)
+        next : State <- start(~fetch, generation, job, state)
         return (next, Some{generation})
     case None{}:
       IO.pure(State & Maybe<&2, Nat>, (state, None{}))
 
-def submit(job: Job, +state: State) -> IO(State & Maybe<&2, Nat>):
+def submit(~fetch: Ports.Fetch(), job: Job, +state: State) -> IO(State & Maybe<&2, Nat>):
   +ticket : Maybe<&2, Nat> = next_ticket(state)
-  submit_with_ticket(ticket, job, state)
+  submit_with_ticket(~fetch, ticket, job, state)
 
 def reply_ticket(reply: Reply) -> Nat:
   match reply:

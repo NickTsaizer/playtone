@@ -1,6 +1,6 @@
 import Base
 import ./catalog.bend as Catalog
-import ./catalog_io.bend as CatalogIO
+import ./application/catalog_ports.bend as Ports
 import ./history.bend as History
 import ./ytmusic.bend as Music
 
@@ -38,7 +38,7 @@ def page(+result: Catalog.Search, seen: List<&2, String>, tracks: List<&2, Music
   +actual = Catalog.effective_family(family, result)
   page_result(result, seen, tracks, actual)
 
-def collect(remaining: Nat, state: Scan, seen: List<&2, String>) -> IO(Load):
+def collect(~fetch: Ports.Fetch(), remaining: Nat, state: Scan, seen: List<&2, String>) -> IO(Load):
   match remaining state:
     case _ Complete{tracks, family}:
       IO.pure(Load, Loaded{family, tracks})
@@ -48,11 +48,11 @@ def collect(remaining: Nat, state: Scan, seen: List<&2, String>) -> IO(Load):
       IO.pure(Load, Failed{family, "Playlist exceeds the import page limit."})
     case 1n+left More{Catalog.Continuation{+token}, tracks, +family}:
       do IO<Load>:
-        batch : Catalog.Search <- CatalogIO.load(Catalog.ContinuePlaylist{Catalog.Continuation{token}}, family)
+        batch : Catalog.Search <- fetch(Ports.Page{Catalog.ContinuePlaylist{Catalog.Continuation{token}}}, family)
         +used : List<&2, String> = token <> seen
-        collect(left, page(batch, used, tracks, family), used)
+        collect(~fetch, left, page(batch, used, tracks, family), used)
 
-def load(id: Catalog.PlaylistId, +family: Catalog.AddressFamily) -> IO(Load):
+def load(~fetch: Ports.Fetch(), id: Catalog.PlaylistId, +family: Catalog.AddressFamily) -> IO(Load):
   do IO<Load>:
-    first : Catalog.Search <- CatalogIO.load(Catalog.BrowsePlaylist{id, ""}, family)
-    collect(63n, page(first, [], [], family), [])
+    first : Catalog.Search <- fetch(Ports.Page{Catalog.BrowsePlaylist{id, ""}}, family)
+    collect(~fetch, 63n, page(first, [], [], family), [])

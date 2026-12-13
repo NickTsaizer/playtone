@@ -33,7 +33,7 @@ def playlist_context_items(found: Maybe<&2, Library.Playlist>, +favorites: List<
       +can_remove = Library.has_liked(items, favorites)
       +group = Groups.make(items, Some{name}, Groups.LibraryPlaylist{})
       +radio = Bool.pick(List<&2, App.ContextItem>, Nat.is_eq(List.length(&2, Music.Track, items), 0n), [],
-        [App.ContextItem{"Group Radio", App.Recommendation{0n, group, "", name}}, App.ContextItem{"Smart Shuffle", App.Recommendation{1n, group, "", name}}])
+        [App.ContextItem{"Playlist Radio", App.Recommendation{3n, group, "", name}}])
       List.append(&2, App.ContextItem,
         [App.ContextItem{"Rename", App.RenamePlaylist{}}, App.ContextItem{"Delete", App.DeletePlaylist{}}],
         List.append(&2, App.ContextItem, radio,
@@ -91,8 +91,7 @@ def liked_context_items(target: Library.Target, db: Library.Library) -> List<&2,
   match target:
     case Library.Liked{}:
       +group = Groups.favorites(favorite_tracks(db))
-      [App.ContextItem{"Group Radio", App.Recommendation{0n, group, "", "Favorites"}},
-       App.ContextItem{"Smart Shuffle", App.Recommendation{1n, group, "", "Favorites"}}]
+      [App.ContextItem{"Favorites Radio", App.Recommendation{3n, group, "", "Favorites"}}]
     case _:
       []
 
@@ -110,8 +109,7 @@ def recent_group_context_items(page: History.Page) -> List<&2, App.ContextItem>:
       +tracks = entry_tracks(items)
       +group = Groups.recently_played(tracks)
       Bool.pick(List<&2, App.ContextItem>, Nat.is_eq(List.length(&2, Music.Track, tracks), 0n), [],
-        [App.ContextItem{"Group Radio", App.Recommendation{0n, group, "", "Recently Played"}},
-         App.ContextItem{"Smart Shuffle", App.Recommendation{1n, group, "", "Recently Played"}}])
+        [App.ContextItem{"History Radio", App.Recommendation{3n, group, "", "Recently Played"}}])
     case _:
       []
 

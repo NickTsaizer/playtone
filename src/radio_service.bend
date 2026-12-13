@@ -1,6 +1,6 @@
 import Base
 import ./catalog.bend as Catalog
-import ./catalog_io.bend as CatalogIO
+import ./application/catalog_ports.bend as Ports
 import ./recommendations.bend as Recommendations
 import ./track_group.bend as Groups
 import ./ytmusic.bend as Music
@@ -63,14 +63,14 @@ def radio_batch_append(seed: Music.TrackId, result: Catalog.Search, tail: Batch)
     case _ Batch{pages, successes, failures, sources}:
       Batch{pages, successes, 1n+failures, Catalog.RadioSource{seed, None{}, []} <> sources}
 
-def radio_pages(seeds: List<&2, Music.Track>, +address: Catalog.AddressFamily) -> IO(Batch):
+def radio_pages(~fetch: Ports.Fetch(), seeds: List<&2, Music.Track>, +address: Catalog.AddressFamily) -> IO(Batch):
   match seeds:
     case Nil{}:
       IO.pure(Batch, Batch{[], 0n, 0n, []})
     case Music.Track{Music.TrackId{+id}, _, _, _, _, _} <> rest:
       do IO<Batch>:
-        result : Catalog.Search <- CatalogIO.load(Catalog.StartRadio{Music.TrackId{id}}, address)
-        tail : Batch <- radio_pages(rest, address)
+        result : Catalog.Search <- fetch(Ports.Page{Catalog.StartRadio{Music.TrackId{id}}}, address)
+        tail : Batch <- radio_pages(~fetch, rest, address)
         return radio_batch_append(Music.TrackId{id}, result, tail)
 
 def radio_continue_source(result: Catalog.Search, +source: Catalog.RadioSource) -> Catalog.RadioSource:
@@ -112,18 +112,18 @@ def keep_radio_source(seed: Music.TrackId, seen: List<&2, String>, tail: Batch) 
     case Batch{pages, successes, failures, sources}:
       Batch{pages, successes, failures, Catalog.RadioSource{seed, None{}, seen} <> sources}
 
-def continue_radio_sources(sources: List<&2, Catalog.RadioSource>, +address: Catalog.AddressFamily) -> IO(Batch):
+def continue_radio_sources(~fetch: Ports.Fetch(), sources: List<&2, Catalog.RadioSource>, +address: Catalog.AddressFamily) -> IO(Batch):
   match sources:
     case Nil{}:
       IO.pure(Batch, Batch{[], 0n, 0n, []})
     case Catalog.RadioSource{seed, None{}, seen} <> rest:
       do IO<Batch>:
-        tail : Batch <- continue_radio_sources(rest, address)
+        tail : Batch <- continue_radio_sources(~fetch, rest, address)
         return keep_radio_source(seed, seen, tail)
     case Catalog.RadioSource{+seed, Some{+next}, seen} <> rest:
       do IO<Batch>:
-        result : Catalog.Search <- CatalogIO.load(Catalog.ContinueRadio{seed, next}, address)
-        tail : Batch <- continue_radio_sources(rest, address)
+        result : Catalog.Search <- fetch(Ports.Page{Catalog.ContinueRadio{seed, next}}, address)
+        tail : Batch <- continue_radio_sources(~fetch, rest, address)
         return radio_continue_append(result, Catalog.RadioSource{seed, Some{next}, seen}, tail)
 
 def radio_notice(failures: Nat) -> String:
@@ -149,23 +149,23 @@ def smart_shuffle_search(+group: Groups.TrackGroup, batch: Batch, title: String,
         Catalog.SearchFailed{"YouTube Music did not return any usable radio source."},
         Catalog.PlaylistRows{track_entries(Recommendations.queue_item_tracks(mixed)), None{}, notice, [], []})
 
-def fetch_group_radio(+group: Groups.TrackGroup, address: Catalog.AddressFamily) -> IO(Catalog.Search):
+def fetch_group_radio(~fetch: Ports.Fetch(), +group: Groups.TrackGroup, address: Catalog.AddressFamily) -> IO(Catalog.Search):
   +seeds = Recommendations.seed_tracks(group, 5n)
   do IO<Catalog.Search>:
-    batch : Batch <- radio_pages(seeds, address)
+    batch : Batch <- radio_pages(~fetch, seeds, address)
     return group_radio_search(group, batch)
 
-def fetch_smart_shuffle(+group: Groups.TrackGroup, address: Catalog.AddressFamily, title: String) -> IO(Catalog.Search):
+def fetch_smart_shuffle(~fetch: Ports.Fetch(), +group: Groups.TrackGroup, address: Catalog.AddressFamily, title: String) -> IO(Catalog.Search):
   +seeds = Recommendations.seed_tracks(group, 5n)
   do IO<Catalog.Search>:
-    batch : Batch <- radio_pages(seeds, address)
+    batch : Batch <- radio_pages(~fetch, seeds, address)
     now : Nat <- IO.now()
     return smart_shuffle_search(group, batch, title, U32.from_nat(now))
 
-def artist_radio_search(result: Catalog.Search, address: Catalog.AddressFamily, title: String) -> IO(Catalog.Search):
+def artist_radio_search(~fetch: Ports.Fetch(), result: Catalog.Search, address: Catalog.AddressFamily, title: String) -> IO(Catalog.Search):
   +tracks = radio_page_tracks(result)
   +group = Groups.artist_top_tracks(title, tracks)
-  fetch_group_radio(group, address)
+  fetch_group_radio(~fetch, group, address)
 
 def radio_continue_search(blocked: List<&2, Music.TrackId>, batch: Batch) -> Catalog.Search:
   match batch:
@@ -176,20 +176,19 @@ def radio_continue_search(blocked: List<&2, Music.TrackId>, batch: Batch) -> Cat
         Catalog.SearchFailed{"YouTube Music did not return any usable radio source."},
         Catalog.PlaylistRows{track_entries(tracks), None{}, notice, sources, blocked})
 
-def fetch_recommendation(mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, +address: Catalog.AddressFamily) -> IO(Catalog.Search):
+def fetch_recommendation(~fetch: Ports.Fetch(), mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, +address: Catalog.AddressFamily) -> IO(Catalog.Search):
   match mode:
     case 2n:
       do IO<Catalog.Search>:
-        artist : Catalog.Search <- CatalogIO.load(Catalog.BrowseArtist{Catalog.ArtistId{artist_id}}, address)
-        result : Catalog.Search <- artist_radio_search(artist, address, title)
-        return result
+        artist : Catalog.Search <- fetch(Ports.Page{Catalog.BrowseArtist{Catalog.ArtistId{artist_id}}}, address)
+        artist_radio_search(~fetch, artist, address, title)
     case 1n:
-      fetch_smart_shuffle(group, address, title)
+      fetch_smart_shuffle(~fetch, group, address, title)
     case _:
-      fetch_group_radio(group, address)
+      fetch_group_radio(~fetch, group, address)
 
-def fetch_radio_continuation(sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, address: Catalog.AddressFamily) -> IO(Catalog.Search):
+def fetch_radio_continuation(~fetch: Ports.Fetch(), sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, address: Catalog.AddressFamily) -> IO(Catalog.Search):
   do IO<Catalog.Search>:
-    batch : Batch <- continue_radio_sources(sources, address)
+    batch : Batch <- continue_radio_sources(~fetch, sources, address)
     return radio_continue_search(blocked, batch)
 

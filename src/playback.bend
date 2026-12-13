@@ -17,7 +17,8 @@ type Report is Data:
   Fault{message: String}
   Ended{}
   Cancelled{}
-  Progress{frames: U32}
+  Progress{frames: U32, buffered: U32}
+  FillProgress{frames: U32}
   Warning{message: String}
 
 def end_report(started: Bool) -> Report:
@@ -29,6 +30,55 @@ def end_report(started: Bool) -> Report:
 
 type Settings is Data:
   Settings{paused: Bool, volume: U32}
+
+type Repeat is Data:
+  Off{}
+  All{}
+  One{}
+
+def cycle_repeat(mode: Repeat) -> Repeat:
+  match mode:
+    case Off{}:
+      All{}
+    case All{}:
+      One{}
+    case _:
+      Off{}
+
+def cycle_repeat_one_only(mode: Repeat) -> Repeat:
+  match mode:
+    case One{}:
+      Off{}
+    case _:
+      One{}
+
+def repeat_active(mode: Repeat) -> Bool:
+  match mode:
+    case Off{}:
+      False{}
+    case _:
+      True{}
+
+type ShuffleMode is Data:
+  ShuffleOff{}
+  Shuffle{}
+  Smart{}
+
+def cycle_shuffle(mode: ShuffleMode) -> ShuffleMode:
+  match mode:
+    case ShuffleOff{}:
+      Shuffle{}
+    case Shuffle{}:
+      Smart{}
+    case _:
+      ShuffleOff{}
+
+def shuffle_active(mode: ShuffleMode) -> Bool:
+  match mode:
+    case ShuffleOff{}:
+      False{}
+    case _:
+      True{}
 
 type Port is Data:
   Port{cancel: Chan(Unit), settings: Maybe<&2, Chan(Settings)>, reports: Chan(Report)}
@@ -58,7 +108,9 @@ def terminal_report(report: Report) -> Bool:
       False{}
     case Loaded{}:
       False{}
-    case Progress{_}:
+    case Progress{_, _}:
+      False{}
+    case FillProgress{_}:
       False{}
     case Warning{_}:
       False{}
@@ -97,9 +149,9 @@ def apply_report(phase: Phase, report: Report) -> Phase:
       Failed{message}
     case Paused{} Fault{message}:
       Failed{message}
-    case Playing{} Progress{_}:
+    case Playing{} Progress{_, _}:
       Playing{}
-    case Paused{} Progress{_}:
+    case Paused{} Progress{_, _}:
       Paused{}
     case Loading{} Ended{}:
       Idle{}

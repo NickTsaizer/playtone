@@ -403,23 +403,32 @@ def text(value: Value) -> String:
     case _:
       ""
 
-def printable(valid: Bool, c: Char) -> Char:
-  match valid:
-    case True{}:
-      c
-    case False{}:
-      ' '
+def encode_hex_digit(+n: U32) -> Char:
+  Char.from_u32(Bool.pick(U32, U32.is_lt(n, 10), U32.add(n, 48), U32.add(n, 87)))
 
-def quote_chars(s: String) -> String:
+def quoted_char(printable: Bool, exact: Bool, +c: Char, tail: String) -> String:
+  match printable exact:
+    case True{} _:
+      SCon{c, tail}
+    case False{} False{}:
+      SCon{' ', tail}
+    case False{} True{}:
+      +code = Char.to_u32(c)
+      "\\u00" ++ SCon{encode_hex_digit(U32.div(code, 16)), SCon{encode_hex_digit(U32.mod(code, 16)), tail}}
+
+def quote_chars(s: String, +exact: Bool) -> String:
   match s:
     case SNil{}:
       "\""
     case SCon{'"', rest}:
-      "\\\"" ++ quote_chars(rest)
+      "\\\"" ++ quote_chars(rest, exact)
     case SCon{'\\', rest}:
-      "\\\\" ++ quote_chars(rest)
+      "\\\\" ++ quote_chars(rest, exact)
     case SCon{+c, rest}:
-      SCon{printable(U32.is_ge(Char.to_u32(c), 32), c), quote_chars(rest)}
+      quoted_char(U32.is_ge(Char.to_u32(c), 32), exact, c, quote_chars(rest, exact))
 
 def quote(s: String) -> String:
-  SCon{'"', quote_chars(s)}
+  SCon{'"', quote_chars(s, False{})}
+
+def quote_exact(s: String) -> String:
+  SCon{'"', quote_chars(s, True{})}

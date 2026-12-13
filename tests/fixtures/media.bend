@@ -44,7 +44,7 @@ def simulated(id: String, mode: Result<&1, &1, U32 & String, String>) -> IO(Unit
       do IO<Unit>:
         path : String <- IO.try(String, IO.get_env("PLAYTONE_TEST_RESOLVE_LOG"))
         count : Nat <- attempts(path)
-        resolved_url(String.eq(setting, "fail") || Nat.is_le(count, 5n), id)
+        resolved_url(String.eq(setting, "fail") || Nat.is_le(count, 2n), id)
     case Fail{_}:
       resolved_url(False{}, id)
 

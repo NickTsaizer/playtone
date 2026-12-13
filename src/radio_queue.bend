@@ -56,14 +56,20 @@ def waiting(queue: Queue.Queue) -> Nat:
     case Queue.Queue{items, current}:
       Nat.sub(List.length(&2, Queue.QueueEntry, items), 1n+current)
 
-def append(queue: Queue.Queue, tracks: List<&2, Music.Track>) -> Queue.Queue:
+def trimmed(queue: Queue.Queue) -> Queue.Queue:
   match queue:
     case Queue.Queue{items, +current}:
       +prune = Nat.sub(current, 16n)
-      +kept = List.drop(&2, Queue.QueueEntry, items, prune)
-      +next = List.length(&2, Queue.QueueEntry, kept)
-      +added = Queue.queue_entries(List.take(&2, Music.Track, tracks, Nat.sub(64n, next)), U32.from_nat(next))
-      Queue.Queue{List.append(&2, Queue.QueueEntry, kept, added), Nat.sub(current, prune)}
+      Queue.Queue{List.drop(&2, Queue.QueueEntry, items, prune), Nat.sub(current, prune)}
+
+def room(queue: Queue.Queue) -> Nat:
+  Nat.sub(64n, Queue.count(queue))
+
+def append(queue: Queue.Queue, batch: U32, count: Nat) -> Queue.Queue:
+  match queue:
+    case Queue.Queue{+items, current}:
+      added = Queue.queue_entries(count, batch, 0, U32.from_nat(List.length(&2, Queue.QueueEntry, items)))
+      Queue.Queue{List.append(&2, Queue.QueueEntry, items, added), current}
 
 def token_seen(tokens: List<&2, String>, +token: String) -> Bool:
   match tokens:

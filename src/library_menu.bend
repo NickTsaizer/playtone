@@ -1,10 +1,12 @@
 import Base
 import ./keys.bend as Keys
 import ./library.bend as Library
+import ./application/library_ports.bend as Ports
 import ./application/library_service.bend as LibraryService
 import ./selection.bend as Selection
 import ./presentation/input_map.bend as InputMap
 import ./ytmusic.bend as Music
+import ./lyrics.bend as Lyrics
 
 type Editor is Data:
   MenuIdle{}
@@ -13,7 +15,7 @@ type Editor is Data:
   ConfirmDelete{id: U32, name: String}
 
 type Menu is Data:
-  Menu{directory: String, data: Library.Library, focused: Bool, selected: Nat, first: Nat, displayed: Nat, editor: Editor}
+  Menu{directory: String, data: Library.Library, focused: Bool, selected: Nat, first: Nat, displayed: Nat, editor: Editor, lyrics: Lyrics.State}
 
 type Reply is Data:
   Reply{menu: Menu, opened: Maybe<&2, Library.Target>, notice: String, error_area: Maybe<&2, String>}
@@ -22,29 +24,29 @@ type Snapshot is Data:
   Snapshot{names: List<&2, String>, favorites: List<&2, Music.Track>, artist_count: Nat, focused: Bool, selected: Nat, displayed: Nat, first: Nat, prompt: String, draft: Maybe<&2, String>}
 
 def init(directory: String, data: Library.Library) -> Menu:
-  Menu{directory, data, False{}, 0n, 0n, 0n, MenuIdle{}}
+  Menu{directory, data, False{}, 0n, 0n, 0n, MenuIdle{}, Lyrics.initial()}
 
 def database(menu: Menu) -> Library.Library:
   match menu:
-    case Menu{_, db, _, _, _, _, _}:
+    case Menu{_, db, _, _, _, _, _, _}:
       db
 
 def focused(menu: Menu) -> Bool:
   match menu:
-    case Menu{_, _, active, _, _, _, _}:
+    case Menu{_, _, active, _, _, _, _, _}:
       active
 
 def editing(menu: Menu) -> Bool:
   match menu:
-    case Menu{_, _, _, _, _, _, MenuIdle{}}:
+    case Menu{_, _, _, _, _, _, MenuIdle{}, _}:
       False{}
     case _:
       True{}
 
 def focus(menu: Menu, active: Bool) -> Menu:
   match menu:
-    case Menu{dir, db, _, index, first, displayed, editor}:
-      Menu{dir, db, active, index, first, displayed, editor}
+    case Menu{dir, db, _, index, first, displayed, editor, lyrics}:
+      Menu{dir, db, active, index, first, displayed, editor, lyrics}
 
 def names(items: List<&2, Library.Playlist>) -> List<&2, String>:
   match items:
@@ -85,14 +87,14 @@ def rename_draft(editor: Editor) -> Maybe<&2, String>:
 
 def delete_confirmation(menu: Menu) -> Maybe<&2, U32>:
   match menu:
-    case Menu{_, _, _, _, _, _, ConfirmDelete{id, _}}:
+    case Menu{_, _, _, _, _, _, ConfirmDelete{id, _}, _}:
       Some{id}
     case _:
       None{}
 
 def snapshot(menu: Menu) -> Snapshot:
   match menu:
-    case Menu{_, +db, focus, index, first, displayed, +editor}:
+    case Menu{_, +db, focus, index, first, displayed, +editor, _}:
       Snapshot{playlist_names(db), Maybe.default(&2, List<&2, Music.Track>, Library.tracks(db, Library.Liked{}), []), List.length(&2, Library.FavoriteArtist, Library.favorite_artists(db)), focus, index, displayed, first, prompt(editor), rename_draft(editor)}
 
 def count(db: Library.Library) -> Nat:
@@ -146,32 +148,32 @@ def row_on_index(+row: Nat, +last_row: Nat, +wanted: Nat, +snapshot: Snapshot) -
 
 def choose(menu: Menu, index: Nat) -> Menu:
   match menu:
-    case Menu{dir, db, _, _, first, displayed, editor}:
-      Menu{dir, db, True{}, index, first, displayed, editor}
+    case Menu{dir, db, _, _, first, displayed, editor, lyrics}:
+      Menu{dir, db, True{}, index, first, displayed, editor, lyrics}
 
 def opened(menu: Menu) -> Menu:
   match menu:
-    case Menu{dir, db, _, +index, first, _, editor}:
-      Menu{dir, db, False{}, index, first, index, editor}
+    case Menu{dir, db, _, +index, first, _, editor, lyrics}:
+      Menu{dir, db, False{}, index, first, index, editor, lyrics}
 
 def clamp(menu: Menu, visible: Nat) -> Menu:
   match menu:
-    case Menu{dir, +db, active, index, +first, displayed, editor}:
+    case Menu{dir, +db, active, index, +first, displayed, editor, lyrics}:
       +size = count(db)
       +last = Nat.sub(size, 1n)
       +slots = custom_visible(first, visible)
-      Menu{dir, db, active, Selection.clamp(size, index), Selection.clamp_first(last, slots, first), displayed, editor}
+      Menu{dir, db, active, Selection.clamp(size, index), Selection.clamp_first(last, slots, first), displayed, editor, lyrics}
 
 def scroll(menu: Menu, down: Bool, visible: Nat) -> Menu:
   match menu:
-    case Menu{dir, +db, active, index, +first, displayed, editor}:
+    case Menu{dir, +db, active, index, +first, displayed, editor, lyrics}:
       +last = Nat.sub(count(db), 1n)
       +slots = custom_visible(first, visible)
-      Menu{dir, db, active, index, Selection.scroll(down, first, last, slots), displayed, editor}
+      Menu{dir, db, active, index, Selection.scroll(down, first, last, slots), displayed, editor, lyrics}
 
 def move_selected(found: Maybe<&2, Selection.Move>, +menu: Menu, +visible: Nat) -> Menu:
   match found menu:
-    case Some{movement} Menu{dir, +db, active, +index, +first, displayed, editor}:
+    case Some{movement} Menu{dir, +db, active, +index, +first, displayed, editor, lyrics}:
       +size = count(db)
       +regular = Nat.sub(size, 1n)
       +slots = custom_visible(first, visible)
@@ -180,7 +182,7 @@ def move_selected(found: Maybe<&2, Selection.Move>, +menu: Menu, +visible: Nat) 
       +start = Selection.clamp_first(regular, step, first)
       +scrolled = Selection.offset(step, chosen, start)
       +next_first = Bool.pick(Nat, Nat.is_lt(0n, chosen) && Nat.is_lt(chosen, regular), scrolled, start)
-      Menu{dir, db, active, chosen, next_first, displayed, editor}
+      Menu{dir, db, active, chosen, next_first, displayed, editor, lyrics}
     case _ current:
       current
 
@@ -199,21 +201,21 @@ def highlighted_offset(+offset: Nat, +artists: List<&2, Library.FavoriteArtist>,
 
 def highlighted(menu: Menu) -> Maybe<&2, Library.Playlist>:
   match menu:
-    case Menu{_, Library.Library{_, _, artists, items}, _, 1n+offset, _, _, _}:
+    case Menu{_, Library.Library{_, _, artists, items}, _, 1n+offset, _, _, _, _}:
       highlighted_offset(offset, artists, items)
     case _:
       None{}
 
 def highlighted_artist(menu: Menu) -> Maybe<&2, Library.FavoriteArtist>:
   match menu:
-    case Menu{_, Library.Library{_, _, artists, _}, _, 1n+offset, _, _, _}:
+    case Menu{_, Library.Library{_, _, artists, _}, _, 1n+offset, _, _, _, _}:
       List.get(&2, Library.FavoriteArtist, artists, offset)
     case _:
       None{}
 
 def playlist_item(menu: Menu, index: Nat) -> Maybe<&2, Library.Playlist>:
   match menu:
-    case Menu{_, Library.Library{_, _, artists, items}, _, _, _, _, _}:
+    case Menu{_, Library.Library{_, _, artists, items}, _, _, _, _, _, _}:
       match index:
         case 1n+offset:
           highlighted_offset(offset, artists, items)
@@ -248,7 +250,7 @@ def target_from_index(index: Nat, db: Library.Library) -> Library.Target:
 
 def target(+menu: Menu) -> Library.Target:
   match menu:
-    case Menu{_, db, _, index, _, _, _}:
+    case Menu{_, db, _, index, _, _, _, _}:
       target_from_index(index, db)
 
 def report(menu: Menu, notice: String) -> IO(Reply):
@@ -264,25 +266,25 @@ def saved_notice(warning: String, menu: Menu, message: String) -> IO(Reply):
     case cause:
       report_error("library", menu, cause)
 
-def persisted(result: LibraryService.Commit, menu: Menu, message: String, editor: Editor) -> IO(Reply):
+def persisted(result: Ports.Commit, menu: Menu, message: String, editor: Editor) -> IO(Reply):
   match result menu:
-    case LibraryService.Saved{db, warning} Menu{dir, _, active, index, first, displayed, _}:
-      saved_notice(warning, Menu{dir, db, active, index, first, displayed, editor}, message)
-    case LibraryService.SaveFailed{cause} current:
+    case Ports.Saved{db, warning} Menu{dir, _, active, index, first, displayed, _, lyrics}:
+      saved_notice(warning, Menu{dir, db, active, index, first, displayed, editor, lyrics}, message)
+    case Ports.SaveFailed{cause} current:
       report_error("library", current, "Library: " ++ cause)
 
-def perform(edit: Library.Command, +menu: Menu, message: String) -> IO(Reply):
+def perform(~update: Ports.Update(), edit: Library.Command, +menu: Menu, message: String) -> IO(Reply):
   match menu:
-    case Menu{dir, _, _, _, _, _, _}:
+    case Menu{dir, _, _, _, _, _, _, _}:
       do IO<Reply>:
-        result : LibraryService.Commit <- LibraryService.update(dir, edit)
+        result : Ports.Commit <- update(dir, edit)
         persisted(result, menu, message, MenuIdle{})
 
-def save_copy(result: Result<&2, &2, String, List<&2, Music.Track>>, title: String, +menu: Menu) -> IO(Reply):
+def save_copy(~update: Ports.Update(), result: Result<&2, &2, String, List<&2, Music.Track>>, title: String, +menu: Menu) -> IO(Reply):
   match result menu:
-    case Done{tracks} Menu{dir, _, _, _, _, _, editor}:
+    case Done{tracks} Menu{dir, _, _, _, _, _, editor, _}:
       do IO<Reply>:
-        saved : LibraryService.Commit <- LibraryService.update(dir, Library.CopyPlaylist{title, tracks})
+        saved : Ports.Commit <- update(dir, Library.CopyPlaylist{title, tracks})
         persisted(saved, menu, "Playlist saved to Library.", editor)
     case Fail{cause} _:
       report_error("playlist copy", menu, "Could not save playlist: " ++ cause)
@@ -294,18 +296,37 @@ def import_result(result: LibraryService.Import, menu: Menu) -> IO(Reply):
     case LibraryService.ImportRejected{cause}:
       report_error("drift import", menu, cause)
 
-def import_drift(+menu: Menu) -> IO(Reply):
+def import_drift(~import_library: String -> IO(LibraryService.Import), +menu: Menu) -> IO(Reply):
   match menu:
-    case Menu{dir, _, _, _, _, _, _}:
+    case Menu{dir, _, _, _, _, _, _, _}:
       do IO<Reply>:
-        result : LibraryService.Import <- LibraryService.import_drift(dir)
-        answer : Reply <- import_result(result, menu)
-        return answer
+        result : LibraryService.Import <- import_library(dir)
+        import_result(result, menu)
 
 def change_editor(menu: Menu, editor: Editor) -> Menu:
   match menu:
-    case Menu{dir, db, active, index, first, displayed, _}:
-      Menu{dir, db, active, index, first, displayed, editor}
+    case Menu{dir, db, active, index, first, displayed, _, lyrics}:
+      Menu{dir, db, active, index, first, displayed, editor, lyrics}
+
+def lyrics_state(menu: Menu) -> Lyrics.State:
+  match menu:
+    case Menu{_, _, _, _, _, _, _, lyrics}:
+      lyrics
+
+def lyrics_on(menu: Menu) -> Bool:
+  match menu:
+    case Menu{_, _, _, _, _, _, _, Lyrics.State{on, _, _, _}}:
+      on
+
+def set_lyrics(menu: Menu, +state: Lyrics.State) -> Menu:
+  match menu:
+    case Menu{dir, db, active, index, first, displayed, editor, _}:
+      Menu{dir, db, active, index, first, displayed, editor, state}
+
+def toggle_lyrics(menu: Menu) -> Menu:
+  match menu:
+    case Menu{dir, db, active, index, first, displayed, editor, Lyrics.State{on, track, song, reply}}:
+      Menu{dir, db, active, index, first, displayed, editor, Lyrics.State{Bool.not(on), track, song, reply}}
 
 def rename_editor(item: Maybe<&2, Library.Playlist>, menu: Menu) -> IO(Reply):
   match item:
@@ -337,19 +358,19 @@ def input_name(key: Keys.Key, +draft: String) -> String:
     case _:
       draft
 
-def key_press(+key: Keys.Key, +menu: Menu, visible: Nat) -> IO(Reply):
+def key_press(~update: Ports.Update(), +key: Keys.Key, +menu: Menu, visible: Nat) -> IO(Reply):
   match key menu:
     case Keys.Escape{} _:
       report(change_editor(menu, MenuIdle{}), "")
-    case Keys.Enter{} Menu{_, _, _, _, _, _, NameNew{draft}}:
-      perform(Library.CreatePlaylist{draft}, menu, "Playlist created.")
-    case Keys.Enter{} Menu{_, _, _, _, _, _, NameExisting{id, draft}}:
-      perform(Library.RenamePlaylist{id, draft}, menu, "Playlist renamed.")
-    case _ Menu{_, _, _, _, _, _, NameNew{draft}}:
+    case Keys.Enter{} Menu{_, _, _, _, _, _, NameNew{draft}, _}:
+      perform(~update, Library.CreatePlaylist{draft}, menu, "Playlist created.")
+    case Keys.Enter{} Menu{_, _, _, _, _, _, NameExisting{id, draft}, _}:
+      perform(~update, Library.RenamePlaylist{id, draft}, menu, "Playlist renamed.")
+    case _ Menu{_, _, _, _, _, _, NameNew{draft}, _}:
       report(change_editor(menu, NameNew{input_name(key, draft)}), "")
-    case _ Menu{_, _, _, _, _, _, NameExisting{id, draft}}:
+    case _ Menu{_, _, _, _, _, _, NameExisting{id, draft}, _}:
       report(change_editor(menu, NameExisting{id, input_name(key, draft)}), "")
-    case _ Menu{_, _, _, _, _, _, ConfirmDelete{_, _}}:
+    case _ Menu{_, _, _, _, _, _, ConfirmDelete{_, _}, _}:
       report(change_editor(menu, MenuIdle{}), "")
     case Keys.Enter{} _:
       IO.pure(Reply, Reply{opened(menu), Some{target(menu)}, "", None{}})
@@ -362,32 +383,32 @@ def key_press(+key: Keys.Key, +menu: Menu, visible: Nat) -> IO(Reply):
     case _ _:
       report(move(InputMap.selection_move(key), menu, visible), "")
 
-def add_track(menu: Menu, target: Library.Target, track: Music.Track) -> IO(Reply):
+def add_track(~update: Ports.Update(), menu: Menu, target: Library.Target, track: Music.Track) -> IO(Reply):
   match target:
     case Library.Custom{id}:
-      perform(Library.SaveTrack{Library.Custom{id}, track}, menu, "Track saved to playlist.")
+      perform(~update, Library.SaveTrack{Library.Custom{id}, track}, menu, "Track saved to playlist.")
     case _:
       report(menu, "Select a custom playlist in Library first.")
 
-def toggle_liked(item: Maybe<&2, Music.Track>, menu: Menu) -> IO(Reply):
+def toggle_liked(~update: Ports.Update(), item: Maybe<&2, Music.Track>, menu: Menu) -> IO(Reply):
   match item:
     case Some{track}:
-      perform(Library.ToggleLiked{track}, menu, Library.favorites_name() ++ " updated.")
+      perform(~update, Library.ToggleLiked{track}, menu, Library.favorites_name() ++ " updated.")
     case None{}:
       report(menu, "Select a track first.")
 
-def toggle_favorite_artist(artist: Library.FavoriteArtist, menu: Menu) -> IO(Reply):
-  perform(Library.ToggleArtist{artist}, menu, Library.favorites_name() ++ " updated.")
+def toggle_favorite_artist(~update: Ports.Update(), artist: Library.FavoriteArtist, menu: Menu) -> IO(Reply):
+  perform(~update, Library.ToggleArtist{artist}, menu, Library.favorites_name() ++ " updated.")
 
-def edit_track(key: Keys.Key, item: Maybe<&2, Music.Track>, location: Maybe<&2, Library.Target>, +menu: Menu) -> IO(Reply):
+def edit_track(~update: Ports.Update(), key: Keys.Key, item: Maybe<&2, Music.Track>, location: Maybe<&2, Library.Target>, +menu: Menu) -> IO(Reply):
   match key item location:
     case _ None{} _:
       report(menu, "Select a track first.")
     case Keys.Character{'l'} Some{track} _:
-      toggle_liked(Some{track}, menu)
+      toggle_liked(~update, Some{track}, menu)
     case Keys.Character{'a'} Some{track} _:
-      add_track(menu, target(menu), track)
+      add_track(~update, menu, target(menu), track)
     case Keys.Character{'x'} Some{track} Some{target}:
-      perform(Library.RemoveTrack{target, Library.track_id(track)}, menu, "Track removed.")
+      perform(~update, Library.RemoveTrack{target, Library.track_id(track)}, menu, "Track removed.")
     case _ _ _:
       report(menu, "Open a local playlist to remove a track.")

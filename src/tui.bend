@@ -2,7 +2,6 @@ import Base
 import ./app_menu.bend as App
 import ./catalog.bend as Catalog
 import ./controls.bend as Controls
-import ./queue.bend as Queue
 import ./errors.bend as Errors
 import ./frame.bend as Frame
 import ./history.bend as History
@@ -17,7 +16,13 @@ import ./mouse.bend as Mouse
 import ./played_cache.bend as Cache
 import ./playback.bend as Playback
 import ./application/playback_coordinator.bend as PlaybackCoordinator
+import ./application/playback_snapshot.bend as PlaybackSnapshot
+import ./composition/audio.bend as AudioComposition
+import ./composition/catalog.bend as CatalogComposition
+import ./composition/history.bend as HistoryComposition
+import ./composition/library.bend as LibraryComposition
 import ./presentation/tui/state.bend as TuiState
+import ./presentation/tui/browser_update.bend as BrowserUpdate
 import ./presentation/tui/draw_runtime.bend as TuiDraw
 import ./presentation/tui/draw_prepare.bend as TuiPrepare
 import ./presentation/tui/render_types.bend as Render
@@ -34,140 +39,6 @@ import ./tty_session.bend as Tty
 import ./presentation/tui/view_model.bend as ViewModel
 import ./ytmusic.bend as Music
 
-def apply_search(found: Catalog.Search, ticket: Nat, +browser: TuiState.Browser) -> TuiState.Browser:
-  match browser:
-    case TuiState.Browser{trail, draft, notice, menu}:
-      TuiState.Browser{History.resolve(trail, ticket, found), draft, notice, menu}
-
-def log_menu(reply: Menu.Reply) -> IO(Unit):
-  match reply:
-    case Menu.Reply{_, _, cause, Some{area}}:
-      Errors.write_error_log(area, cause)
-    case _:
-      IO.pure(Unit, Unit{})
-
-def copied_browser(answer: Menu.Reply, trail: History.Trail, draft: Maybe<&2, String>) -> TuiState.Browser:
-  match answer:
-    case Menu.Reply{menu, _, notice, _}:
-      TuiState.Browser{trail, draft, notice, menu}
-
-def apply_copy(result: Result<&2, &2, String, List<&2, Music.Track>>, title: String, browser: TuiState.Browser) -> IO(TuiState.Browser):
-  match browser:
-    case TuiState.Browser{trail, draft, _, menu}:
-      do IO<TuiState.Browser>:
-        +answer : Menu.Reply <- Menu.save_copy(result, title, menu)
-        log_menu(answer)
-        return copied_browser(answer, trail, draft)
-
-def apply_catalog_reply(reply: Maybe<&2, CatalogService.Reply>, browser: TuiState.Browser, state: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
-  match reply:
-    case Some{CatalogService.CatalogResult{ticket, _, found}}:
-      IO.pure(TuiState.Browser & CatalogService.State, (apply_search(found, ticket, browser), state))
-    case Some{CatalogService.CopyResult{_, _, title, result}}:
-      do IO<TuiState.Browser & CatalogService.State>:
-        updated : TuiState.Browser <- apply_copy(result, title, browser)
-        return (updated, state)
-    case None{}:
-      IO.pure(TuiState.Browser & CatalogService.State, (browser, state))
-
-def catalog_polled(pair: CatalogService.State & Maybe<&2, CatalogService.Reply>, browser: TuiState.Browser) -> IO(TuiState.Browser & CatalogService.State):
-  match pair:
-    case (next, found):
-      apply_catalog_reply(found, browser, next)
-
-def search_poll(browser: TuiState.Browser, +lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
-  do IO<TuiState.Browser & CatalogService.State>:
-    pair : CatalogService.State & Maybe<&2, CatalogService.Reply> <- CatalogService.poll(lookup)
-    catalog_polled(pair, browser)
-
-def start_catalog(job: CatalogService.Job, ticket: Nat, browser: TuiState.Browser, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
-  do IO<TuiState.Browser & CatalogService.State>:
-    next : CatalogService.State <- CatalogService.start(ticket, job, lookup)
-    return (browser, next)
-
-def apply_submitted(pair: CatalogService.State & Maybe<&2, Nat>, location: History.Location, browser: TuiState.Browser) -> IO(TuiState.Browser & CatalogService.State):
-  match pair:
-    case (next, Some{ticket}):
-      match browser:
-        case TuiState.Browser{trail, _, _, menu}:
-          IO.pure(TuiState.Browser & CatalogService.State,
-            (TuiState.Browser{History.push(trail, History.Page{location, History.Awaiting{ticket}}), None{}, "", menu}, next))
-    case (next, None{}):
-      match browser:
-        case TuiState.Browser{trail, draft, _, menu}:
-          IO.pure(TuiState.Browser & CatalogService.State,
-            (TuiState.Browser{trail, draft, "Catalog request already running.", menu}, next))
-
-def submit_catalog(job: CatalogService.Job, location: History.Location, browser: TuiState.Browser, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
-  do IO<TuiState.Browser & CatalogService.State>:
-    pair : CatalogService.State & Maybe<&2, Nat> <- CatalogService.submit(job, lookup)
-    apply_submitted(pair, location, browser)
-
-def launch_more(staged: Maybe<&2, History.Staged>, ticket: Nat, +browser: TuiState.Browser, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
-  match staged browser:
-    case Some{History.Staged{History.MoreRequest{Some{+next}, _, _, _}, trail}} TuiState.Browser{_, draft, _, menu}:
-      start_catalog(CatalogService.BrowseJob{Catalog.ContinuePlaylist{next}}, ticket, TuiState.Browser{trail, draft, "", menu}, lookup)
-    case Some{History.Staged{History.MoreRequest{None{}, +sources, +blocked, _}, trail}} TuiState.Browser{_, draft, _, menu}:
-      start_catalog(CatalogService.RadioMoreJob{sources, blocked}, ticket, TuiState.Browser{trail, draft, "", menu}, lookup)
-    case _ _:
-      IO.pure(TuiState.Browser & CatalogService.State, (browser, lookup))
-
-def request_more_ticket(ticket: Maybe<&2, Nat>, +browser: TuiState.Browser, lookup: CatalogService.State, visible: Nat, toward_end: Bool) -> IO(TuiState.Browser & CatalogService.State):
-  match ticket browser:
-    case Some{+generation} TuiState.Browser{trail, _, _, _}:
-      launch_more(History.request_more(trail, generation, visible, toward_end), generation, browser, lookup)
-    case _ _:
-      IO.pure(TuiState.Browser & CatalogService.State, (browser, lookup))
-
-def request_more(allowed: Bool, +browser: TuiState.Browser, +lookup: CatalogService.State, visible: Nat, toward_end: Bool) -> IO(TuiState.Browser & CatalogService.State):
-  match allowed:
-    case True{}:
-      +ticket : Maybe<&2, Nat> = CatalogService.next_ticket(lookup)
-      request_more_ticket(ticket, browser, lookup, visible, toward_end)
-    case False{}:
-      IO.pure(TuiState.Browser & CatalogService.State, (browser, lookup))
-
-def search_submit(empty: Bool, +query: String, trail: History.Trail, lookup: CatalogService.State, menu: Menu.Menu) -> IO(TuiState.Browser & CatalogService.State):
-  match empty:
-    case True{}:
-      IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, Some{query}, "Type a search query.", menu}, lookup))
-    case False{}:
-      submit_catalog(CatalogService.SearchJob{query}, History.SearchPage{query}, TuiState.Browser{trail, Some{query}, "", menu}, lookup)
-
-def current_page(browser: TuiState.Browser) -> History.Page:
-  match browser:
-    case TuiState.Browser{trail, _, _, menu}:
-      Navigation.current_page(trail, Menu.database(menu))
-
-def radio_state_for_lookup(page: History.Page, lookup: CatalogService.State) -> Maybe<&2, RadioCoordinator.State>:
-  RadioCoordinator.state_of(page, CatalogService.address_family(lookup))
-
-def clamp_lists(browser: TuiState.Browser, +visible: Nat) -> TuiState.Browser:
-  match browser:
-    case TuiState.Browser{trail, draft, notice, +menu}:
-      TuiState.Browser{History.position(trail, Menu.database(menu), History.ClampList{}, visible), draft, notice, Menu.clamp(menu, visible)}
-
-def add_query(full: Bool, +query: String, char: Char) -> String:
-  match full:
-    case True{}:
-      query
-    case False{}:
-      query ++ SCon{char, ""}
-
-def edit_key(key: Keys.Key, +query: String, trail: History.Trail, notice: String, lookup: CatalogService.State, menu: Menu.Menu) -> IO(TuiState.Browser & CatalogService.State):
-  match key:
-    case Keys.Enter{}:
-      +clean = String.trim(query)
-      search_submit(String.is_empty(clean), clean, trail, lookup, menu)
-    case Keys.Escape{}:
-      IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, None{}, "", menu}, lookup))
-    case Keys.Erase{}:
-      IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, Some{String.take(query, Nat.sub(String.length(query), 1n))}, "", menu}, lookup))
-    case Keys.Character{char}:
-      IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, Some{add_query(Nat.is_le(200n, String.length(query)), query, char)}, "", menu}, lookup))
-    case _:
-      IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, Some{query}, notice, menu}, lookup))
-
 
 def after_edit(pair: TuiState.Browser & CatalogService.State, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, sound: PlaybackCoordinator.Sound) -> TuiState.Outcome:
   (updated, provider) = pair
@@ -179,21 +50,21 @@ def activation(action: Catalog.Action, lease: Tty.Lease, +size: Layout.Viewport,
       IO.pure(TuiState.Outcome, TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, browser, lookup, sound}})
     case Catalog.PlaySong{track}:
       do IO<TuiState.Outcome>:
-        +page : History.Page = current_page(browser)
-        queue : Queue.Queue = Navigation.queue_of(page)
-        radio : Maybe<&2, RadioCoordinator.State> = radio_state_for_lookup(page, lookup)
-        radio_handle : Maybe<&2, RadioCoordinator.Handle> <- RadioCoordinator.store_state(radio)
-        changed : PlaybackCoordinator.Sound <- PlaybackCoordinator.sound_request(PlaybackCoordinator.PlayRequest{track, queue, 0, False{}, None{}}, PlaybackCoordinator.sound_with_radio(sound, radio_handle))
+        +page : History.Page = BrowserUpdate.current_page(browser)
+        changed : PlaybackCoordinator.Sound <- AudioComposition.play_selection(Navigation.playback_rows(page), track, BrowserUpdate.radio_state_for_lookup(page, lookup), sound)
         return TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, browser, lookup, changed}}
     case Catalog.OpenPage{title, request}:
       do IO<TuiState.Outcome>:
-        updated : TuiState.Browser & CatalogService.State <- submit_catalog(CatalogService.BrowseJob{request}, History.BrowsePage{title}, browser, lookup)
+        updated : TuiState.Browser & CatalogService.State <- BrowserUpdate.submit_catalog(CatalogService.BrowseJob{request}, History.BrowsePage{title}, browser, lookup)
         return after_edit(updated, lease, size, resize_at, painted, keys, sound)
 
-def local_reply(reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> TuiState.Outcome:
+def local_reply(reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   match reply:
     case Menu.Reply{next, opened, notice, _}:
-      TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, TuiState.Browser{Navigation.open_local(trail, opened), None{}, notice, next}, lookup, sound}}
+      do IO<TuiState.Outcome>:
+        changed : HistoryComposition.Changed() <- HistoryComposition.open_local(trail, opened)
+        browser : TuiState.Browser <- BrowserUpdate.changed_browser(changed, None{}, notice, next)
+        return TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, browser, lookup, sound}}
 
 def recent_content(result: Result<&2, &2, String, List<&2, Music.Track>>) -> History.Content:
   match result:
@@ -206,15 +77,16 @@ def open_menu(+reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, +size:
   match reply:
     case Menu.Reply{menu, Some{Library.RecentlyPlayed{}}, _, _}:
       do IO<TuiState.Outcome>:
-        entries : Result<&2, &2, String, List<&2, Music.Track>> <- Cache.recent()
-        page : History.Page = History.Page{History.RecentPage{}, recent_content(entries)}
-        return local_reply(Menu.Reply{menu, None{}, "", None{}}, History.push(trail, page), lease, size, resize_at, painted, keys, lookup, sound)
+        entries : Result<&2, &2, String, List<&2, Music.Track>> <- AudioComposition.recent()
+        changed : HistoryComposition.Changed() <- HistoryComposition.push(trail, History.Page{History.RecentPage{}, recent_content(entries)})
+        browser : TuiState.Browser <- BrowserUpdate.changed_browser(changed, None{}, "", menu)
+        return TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, browser, lookup, sound}}
     case Menu.Reply{menu, Some{Library.Artist{Library.FavoriteArtist{id, title}}}, _, _}:
       do IO<TuiState.Outcome>:
-        updated : TuiState.Browser & CatalogService.State <- submit_catalog(CatalogService.BrowseJob{Catalog.BrowseArtist{Catalog.ArtistId{id}}}, History.BrowsePage{""}, TuiState.Browser{trail, None{}, "", menu}, lookup)
+        updated : TuiState.Browser & CatalogService.State <- BrowserUpdate.submit_catalog(CatalogService.BrowseJob{Catalog.BrowseArtist{Catalog.ArtistId{id}}}, History.BrowsePage{""}, TuiState.Browser{trail, None{}, "", menu}, lookup)
         return after_edit(updated, lease, size, resize_at, painted, keys, sound)
     case _:
-      IO.pure(TuiState.Outcome, local_reply(reply, trail, lease, size, resize_at, painted, keys, lookup, sound))
+      local_reply(reply, trail, lease, size, resize_at, painted, keys, lookup, sound)
 
 def show_app_state(changed: Bool & Tty.Lease, size: Layout.Viewport, at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, browser: TuiState.Browser, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   match changed:
@@ -235,14 +107,18 @@ def only_song(item: Maybe<&2, Catalog.Entry>) -> Maybe<&2, Music.Track>:
     case _:
       None{}
 
+def context_items(library_focus: Bool, browser: TuiState.Browser) -> List<&2, App.ContextItem>:
+  match library_focus browser:
+    case True{} TuiState.Browser{_, _, _, menu}:
+      ContextMenu.library_context_items(menu)
+    case False{} TuiState.Browser{trail, _, _, menu}:
+      +db = Menu.database(menu)
+      ContextMenu.result_context_items(Navigation.current_page(trail, db), db)
+
 def selected_context_items(library_focus: Bool, browser: TuiState.Browser) -> List<&2, App.ContextItem>:
   match browser:
-    case TuiState.Browser{+trail, None{}, _, +menu}:
-      +page = Navigation.current_page(trail, Menu.database(menu))
-      +db = Menu.database(menu)
-      Bool.pick(List<&2, App.ContextItem>, library_focus,
-        ContextMenu.library_context_items(menu),
-        ContextMenu.result_context_items(page, db))
+    case TuiState.Browser{_, None{}, _, _}:
+      context_items(library_focus, browser)
     case _:
       []
 
@@ -269,7 +145,7 @@ def page_text_row(page: History.Page) -> Nat:
 
 def menu_selected(menu: Menu.Menu) -> Nat:
   match menu:
-    case Menu.Menu{_, _, _, index, _, _, _}:
+    case Menu.Menu{_, _, _, index, _, _, _, _}:
       index
 
 def library_context_point(+menu: Menu.Menu, size: Layout.Viewport) -> Mouse.Point:
@@ -298,29 +174,29 @@ def keyboard_context(+library_focus: Bool, session: TuiState.Session) -> IO(TuiS
 def context_command_reply(command: App.ContextCommand, menu: Menu.Menu, visible: Nat) -> IO(Menu.Reply):
   match command:
     case App.RenamePlaylist{}:
-      Menu.key_press(Keys.Character{'r'}, menu, visible)
+      Menu.key_press(~LibraryComposition.update, Keys.Character{'r'}, menu, visible)
     case App.DeletePlaylist{}:
-      Menu.key_press(Keys.Character{'d'}, menu, visible)
+      Menu.key_press(~LibraryComposition.update, Keys.Character{'d'}, menu, visible)
     case App.FavoritePlaylist{id}:
-      Menu.perform(Library.FavoritePlaylist{id}, menu, "Playlist tracks added to Favorites.")
+      Menu.perform(~LibraryComposition.update, Library.FavoritePlaylist{id}, menu, "Playlist tracks added to Favorites.")
     case App.UnfavoritePlaylist{id}:
-      Menu.perform(Library.UnfavoritePlaylist{id}, menu, "Playlist tracks removed from Favorites.")
+      Menu.perform(~LibraryComposition.update, Library.UnfavoritePlaylist{id}, menu, "Playlist tracks removed from Favorites.")
     case App.FavoriteTrack{track}:
-      Menu.toggle_liked(Some{track}, menu)
+      Menu.toggle_liked(~LibraryComposition.update, Some{track}, menu)
     case App.UnfavoriteTrack{track}:
-      Menu.toggle_liked(Some{track}, menu)
+      Menu.toggle_liked(~LibraryComposition.update, Some{track}, menu)
     case App.ToggleFavoriteArtist{id, name}:
-      Menu.toggle_favorite_artist(Library.FavoriteArtist{id, name}, menu)
+      Menu.toggle_favorite_artist(~LibraryComposition.update, Library.FavoriteArtist{id, name}, menu)
     case App.AddTrackToPlaylist{track, id}:
-      Menu.perform(Library.SaveTrack{Library.Custom{id}, track}, menu, "Track added to playlist.")
+      Menu.perform(~LibraryComposition.update, Library.SaveTrack{Library.Custom{id}, track}, menu, "Track added to playlist.")
     case App.RemoveTrackFromPlaylist{track, id}:
-      Menu.perform(Library.RemoveTrack{Library.Custom{id}, Library.track_id(track)}, menu, "Track removed from playlist.")
+      Menu.perform(~LibraryComposition.update, Library.RemoveTrack{Library.Custom{id}, Library.track_id(track)}, menu, "Track removed from playlist.")
     case App.ConfirmDeletePlaylist{id}:
-      Menu.perform(Library.DeletePlaylist{id}, menu, "Playlist deleted.")
+      Menu.perform(~LibraryComposition.update, Library.DeletePlaylist{id}, menu, "Playlist deleted.")
     case App.CancelDeletePlaylist{}:
-      Menu.key_press(Keys.Escape{}, menu, visible)
+      Menu.key_press(~LibraryComposition.update, Keys.Escape{}, menu, visible)
     case App.Recommendation{_, _, _, _}:
-      Menu.key_press(Keys.Escape{}, menu, visible)
+      Menu.key_press(~LibraryComposition.update, Keys.Escape{}, menu, visible)
 
 def confirmation_items(id: U32) -> List<&2, App.ContextItem>:
   [App.ContextItem{"Yes, I'm sure", App.ConfirmDeletePlaylist{id}}, App.ContextItem{"Cancel", App.CancelDeletePlaylist{}}]
@@ -349,8 +225,8 @@ def menu_key_reply(reply: Menu.Reply, trail: History.Trail, lease: Tty.Lease, +s
 
 def on_menu_key(key: Keys.Key, menu: Menu.Menu, trail: History.Trail, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   do IO<TuiState.Outcome>:
-    +reply : Menu.Reply <- Menu.key_press(key, menu, Layout.visible_rows(Layout.frame(size)))
-    log_menu(reply)
+    +reply : Menu.Reply <- Menu.key_press(~LibraryComposition.update, key, menu, Layout.visible_rows(Layout.frame(size)))
+    BrowserUpdate.log_menu(reply)
     menu_key_reply(reply, trail, lease, size, resize_at, painted, keys, lookup, sound)
 
 def delete_context_result(confirmation: Maybe<&2, U32>, +next_menu: Menu.Menu, reply: Menu.Reply, point: Mouse.Point,
@@ -360,7 +236,7 @@ def delete_context_result(confirmation: Maybe<&2, U32>, +next_menu: Menu.Menu, r
     case Some{id}:
       show_delete_confirmation(id, point, TuiState.Session{lease, size, at, painted, keys, TuiState.Browser{trail, draft, "", next_menu}, lookup, sound})
     case None{}:
-      IO.pure(TuiState.Outcome, local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, None{}, keys, lookup, sound))
+      local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, None{}, keys, lookup, sound)
 
 def delete_context_reply(reply: Menu.Reply, point: Mouse.Point, trail: History.Trail, draft: Maybe<&2, String>,
     lease: Tty.Lease, +size: Layout.Viewport, at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State,
@@ -369,13 +245,63 @@ def delete_context_reply(reply: Menu.Reply, point: Mouse.Point, trail: History.T
     case Menu.Reply{+next_menu, _, _, _}:
       delete_context_result(Menu.delete_confirmation(next_menu), next_menu, reply, point, trail, draft, lease, size, at, painted, keys, lookup, sound)
 
-def launch_recommendation(mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, session: TuiState.Session) -> IO(TuiState.Outcome):
+def track_index.go(+tracks: List<&2, Music.Track>, +id: Music.TrackId, +at: Nat) -> Nat:
+  match tracks:
+    case Nil{}:
+      0n
+    case head <> rest:
+      Bool.pick(Nat, Library.same_id(Library.track_id(head), id), at, track_index.go(rest, id, (1n + at : Nat)))
+
+def track_index(tracks: List<&2, Music.Track>, id: Music.TrackId) -> Nat:
+  track_index.go(tracks, id, 0n)
+
+def smart_index(chosen: Maybe<&2, Music.Track>, tracks: List<&2, Music.Track>) -> Nat:
+  match chosen:
+    case Some{track}:
+      track_index(tracks, Library.track_id(track))
+    case None{}:
+      0n
+
+def smart_launch(+group: Groups.TrackGroup, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match session:
+    case TuiState.Session{lease, +size, at, painted, keys, TuiState.Browser{+trail, draft, notice, +menu}, lookup, sound}:
+      do IO<TuiState.Outcome>:
+        +tracks : List<&2, Music.Track> = Groups.tracks(group)
+        +chosen : Maybe<&2, Music.Track> = only_song(History.selected(Navigation.current_page(trail, Menu.database(menu))))
+        changed : PlaybackCoordinator.Sound <- AudioComposition.start_smart(tracks, smart_index(chosen, tracks), sound)
+        next_lease : Tty.Lease = Tty.set_app_menu(lease, App.Closed{})
+        return TuiState.Continue{TuiState.Session{next_lease, size, at, painted, keys, TuiState.Browser{trail, draft, notice, menu}, lookup, changed}}
+
+def group_launch(+group: Groups.TrackGroup, +title: String, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match session:
+    case TuiState.Session{lease, +size, at, painted, keys, TuiState.Browser{+trail, draft, _, menu}, lookup, sound}:
+      do IO<TuiState.Outcome>:
+        +tracks : List<&2, Music.Track> = Groups.tracks(group)
+        changed : HistoryComposition.Changed() <- HistoryComposition.push(trail, History.Page{History.GroupRadioPage{title}, History.Found{[], 0n, 0n, "", History.Exhausted{}}})
+        next_browser : TuiState.Browser <- BrowserUpdate.changed_browser(changed, draft, "", menu)
+        next_sound : PlaybackCoordinator.Sound <- AudioComposition.start_group_stream(tracks, title, sound)
+        next_lease : Tty.Lease = Tty.set_app_menu(lease, App.Closed{})
+        return TuiState.Continue{TuiState.Session{next_lease, size, at, painted, keys, next_browser, lookup, next_sound}}
+
+def launch_recommendation.catalog(mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, session: TuiState.Session) -> IO(TuiState.Outcome):
   match session:
     case TuiState.Session{lease, +size, at, painted, keys, TuiState.Browser{trail, _, _, menu}, lookup, sound}:
       do IO<TuiState.Outcome>:
-        updated : TuiState.Browser & CatalogService.State <- submit_catalog(CatalogService.RecommendationJob{mode, group, artist_id, title}, History.BrowsePage{"Recommendations"},
+        updated : TuiState.Browser & CatalogService.State <- BrowserUpdate.submit_catalog(CatalogService.RecommendationJob{mode, group, artist_id, title}, History.BrowsePage{"Recommendations"},
           TuiState.Browser{trail, None{}, "Loading recommendations...", menu}, lookup)
         return after_edit(updated, Tty.set_app_menu(lease, App.Closed{}), size, at, painted, keys, sound)
+
+def launch_recommendation.mode(mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match mode:
+    case 1n:
+      smart_launch(group, session)
+    case 3n:
+      group_launch(group, title, session)
+    case _:
+      launch_recommendation.catalog(mode, group, artist_id, title, session)
+
+def launch_recommendation(mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, session: TuiState.Session) -> IO(TuiState.Outcome):
+  launch_recommendation.mode(mode, group, artist_id, title, session)
 
 def run_context_action(found: Maybe<&2, App.ContextCommand>, point: Mouse.Point, session: TuiState.Session) -> IO(TuiState.Outcome):
   match found session:
@@ -383,15 +309,15 @@ def run_context_action(found: Maybe<&2, App.ContextCommand>, point: Mouse.Point,
       launch_recommendation(mode, group, artist_id, title, session)
     case Some{App.DeletePlaylist{}} TuiState.Session{lease, +size, at, painted, keys, TuiState.Browser{trail, draft, _, +menu}, lookup, sound}:
       do IO<TuiState.Outcome>:
-        +reply : Menu.Reply <- Menu.key_press(Keys.Character{'d'}, menu, Layout.visible_rows(Layout.frame(size)))
-        log_menu(reply)
+        +reply : Menu.Reply <- Menu.key_press(~LibraryComposition.update, Keys.Character{'d'}, menu, Layout.visible_rows(Layout.frame(size)))
+        BrowserUpdate.log_menu(reply)
         delete_context_reply(reply, point, trail, draft, lease, size, at, painted, keys, lookup, sound)
     case Some{command} TuiState.Session{lease, +size, at, painted, keys, TuiState.Browser{trail, _, _, menu}, lookup, sound}:
       do IO<TuiState.Outcome>:
         +reply : Menu.Reply <- context_command_reply(command, menu, Layout.visible_rows(Layout.frame(size)))
-        log_menu(reply)
+        BrowserUpdate.log_menu(reply)
         +next_painted : Maybe<&2, Frame.Painted> = None{}
-        return local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, next_painted, keys, lookup, sound)
+        local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, next_painted, keys, lookup, sound)
     case None{} _:
       IO.pure(TuiState.Outcome, TuiState.Continue{session})
 
@@ -436,13 +362,16 @@ def copy_submitted(pair: CatalogService.State & Maybe<&2, Nat>, browser: TuiStat
 
 def start_copy(id: Catalog.PlaylistId, title: String, browser: TuiState.Browser, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
   do IO<TuiState.Browser & CatalogService.State>:
-    pair : CatalogService.State & Maybe<&2, Nat> <- CatalogService.submit(CatalogService.CopyJob{id, title}, lookup)
+    pair : CatalogService.State & Maybe<&2, Nat> <- CatalogComposition.submit(CatalogService.CopyJob{id, title}, lookup)
     return copy_submitted(pair, browser)
 
-def edited(reply: Menu.Reply, trail: History.Trail, lookup: CatalogService.State) -> TuiState.Browser & CatalogService.State:
+def edited(reply: Menu.Reply, trail: History.Trail, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
   match reply:
     case Menu.Reply{menu, opened, notice, _}:
-      (TuiState.Browser{Navigation.open_local(trail, opened), None{}, notice, menu}, lookup)
+      do IO<TuiState.Browser & CatalogService.State>:
+        changed : HistoryComposition.Changed() <- HistoryComposition.open_local(trail, opened)
+        browser : TuiState.Browser <- BrowserUpdate.changed_browser(changed, None{}, notice, menu)
+        return (browser, lookup)
 
 def edit_entry(+key: Keys.Key, location: History.Location, entry: Maybe<&2, Catalog.Entry>, trail: History.Trail, +menu: Menu.Menu, +lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
   match key location entry lookup:
@@ -450,14 +379,14 @@ def edit_entry(+key: Keys.Key, location: History.Location, entry: Maybe<&2, Cata
       start_copy(id, title, TuiState.Browser{trail, None{}, "", menu}, lookup)
     case Keys.Character{'l'} _ Some{Catalog.Artist{Catalog.ArtistId{id}, title, _, _}} _:
       do IO<TuiState.Browser & CatalogService.State>:
-        +reply : Menu.Reply <- Menu.toggle_favorite_artist(Library.FavoriteArtist{id, title}, menu)
-        log_menu(reply)
-        return edited(reply, trail, lookup)
+        +reply : Menu.Reply <- Menu.toggle_favorite_artist(~LibraryComposition.update, Library.FavoriteArtist{id, title}, menu)
+        BrowserUpdate.log_menu(reply)
+        edited(reply, trail, lookup)
     case _ _ _ _:
       do IO<TuiState.Browser & CatalogService.State>:
-        +reply : Menu.Reply <- Menu.edit_track(key, only_song(entry), Navigation.active_local(location), menu)
-        log_menu(reply)
-        return edited(reply, trail, lookup)
+        +reply : Menu.Reply <- Menu.edit_track(~LibraryComposition.update, key, only_song(entry), Navigation.active_local(location), menu)
+        BrowserUpdate.log_menu(reply)
+        edited(reply, trail, lookup)
 
 def edit_selection(page: History.Page, key: Keys.Key, trail: History.Trail, menu: Menu.Menu, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
   match page:
@@ -474,15 +403,16 @@ def track_or_nav(edit: Bool, +key: Keys.Key, +menu: Menu.Menu, +trail: History.T
       do IO<TuiState.Outcome>:
         +visible : Nat = Layout.visible_rows(Layout.frame(size))
         +intent : Maybe<&2, Navigation.Intent> = InputMap.navigation_intent(key)
-        updated : History.Trail = Navigation.navigate(intent, trail, visible, Menu.database(menu))
-        next : TuiState.Browser & CatalogService.State <- request_more(Layout.usable(size) && Navigation.toward_end(intent), TuiState.Browser{updated, None{}, "", Menu.focus(menu, False{})}, lookup, visible, True{})
+        updated : HistoryComposition.Changed() <- HistoryComposition.navigate(intent, trail, visible, Menu.database(menu))
+        browser : TuiState.Browser <- BrowserUpdate.changed_browser(updated, None{}, "", Menu.focus(menu, False{}))
+        next : TuiState.Browser & CatalogService.State <- BrowserUpdate.request_more(Layout.usable(size) && Navigation.toward_end(intent), browser, lookup, visible, True{})
         return after_edit(next, lease, size, resize_at, painted, keys, sound)
 
 def wheel_at(pane: Layout.Pane, +down: Bool, +visible: Nat, +browser: TuiState.Browser, lookup: CatalogService.State) -> IO(TuiState.Browser & CatalogService.State):
   match pane browser:
     case Layout.ResultsPane{} TuiState.Browser{trail, draft, notice, +menu}:
       updated = History.position(trail, Menu.database(menu), History.ScrollList{down}, visible)
-      request_more(down, TuiState.Browser{updated, draft, notice, menu}, lookup, visible, True{})
+      BrowserUpdate.request_more(down, TuiState.Browser{updated, draft, notice, menu}, lookup, visible, True{})
     case Layout.LibraryPane{} TuiState.Browser{trail, draft, notice, menu}:
       IO.pure(TuiState.Browser & CatalogService.State, (TuiState.Browser{trail, draft, notice, Menu.scroll(menu, down, visible)}, lookup))
     case _ _:
@@ -500,6 +430,7 @@ def wheel(usable: Bool, down: Bool, column: Nat, row: Nat, +frame: Layout.Frame,
 type Tune is Data:
   Toggle{}
   Shuffle{}
+  RepeatToggle{}
   Reroll{}
   ForwardTrack{}
   Reverse{}
@@ -515,6 +446,8 @@ def tune_of(key: Keys.Key) -> Tune:
       Toggle{}
     case Keys.Character{'S'}:
       Shuffle{}
+    case Keys.Character{'R'}:
+      RepeatToggle{}
     case Keys.Character{'['}:
       Reverse{}
     case Keys.Character{']'}:
@@ -535,17 +468,19 @@ def tune_of(key: Keys.Key) -> Tune:
 def apply_tune(tune: Tune, sound: PlaybackCoordinator.Sound) -> IO(PlaybackCoordinator.Sound):
   match tune:
     case Toggle{}:
-      PlaybackCoordinator.sound_toggle(sound)
+      AudioComposition.sound_toggle(sound)
     case Shuffle{}:
-      PlaybackCoordinator.sound_shuffle(sound)
+      AudioComposition.sound_shuffle(sound)
+    case RepeatToggle{}:
+      IO.pure(PlaybackCoordinator.Sound, PlaybackCoordinator.sound_repeat(sound))
     case Reverse{}:
-      PlaybackCoordinator.sound_step(False{}, sound)
+      AudioComposition.sound_step(False{}, sound)
     case ForwardTrack{}:
-      PlaybackCoordinator.sound_step(True{}, sound)
+      AudioComposition.sound_step(True{}, sound)
     case Reroll{}:
-      PlaybackCoordinator.sound_seek(PlaybackCoordinator.Relative{False{}}, sound)
+      AudioComposition.sound_seek(PlaybackCoordinator.Relative{False{}}, sound)
     case Advance{}:
-      PlaybackCoordinator.sound_seek(PlaybackCoordinator.Relative{True{}}, sound)
+      AudioComposition.sound_seek(PlaybackCoordinator.Relative{True{}}, sound)
     case Louder{}:
       IO.pure(PlaybackCoordinator.Sound, PlaybackCoordinator.sound_volume(True{}, sound))
     case Quieter{}:
@@ -566,7 +501,7 @@ def route_key(+key: Keys.Key, editing_menu: Bool, menu_focus: Bool, lease: Tty.L
       IO.pure(TuiState.Outcome, TuiState.ExitTui{lease, lookup, sound, 130, ""})
     case _ _ _ TuiState.Browser{trail, Some{query}, notice, menu}:
       do IO<TuiState.Outcome>:
-        updated : TuiState.Browser & CatalogService.State <- edit_key(key, query, trail, notice, lookup, menu)
+        updated : TuiState.Browser & CatalogService.State <- BrowserUpdate.edit_key(key, query, trail, notice, lookup, menu)
         return after_edit(updated, lease, size, resize_at, painted, keys, sound)
     case Keys.ContextMenu{} False{} _ TuiState.Browser{_, None{}, _, menu}:
       keyboard_context(Menu.focused(menu), TuiState.Session{lease, size, resize_at, painted, keys, browser, lookup, sound})
@@ -581,7 +516,7 @@ def route_key(+key: Keys.Key, editing_menu: Bool, menu_focus: Bool, lease: Tty.L
       IO.pure(TuiState.Outcome, TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, TuiState.Browser{trail, Some{query}, "", Menu.focus(menu, False{})}, lookup, sound}})
     case Keys.Character{'s'} _ _ _:
       do IO<TuiState.Outcome>:
-        changed : PlaybackCoordinator.Sound <- PlaybackCoordinator.sound_stop(sound)
+        changed : PlaybackCoordinator.Sound <- AudioComposition.sound_stop(sound)
         return TuiState.Continue{TuiState.Session{lease, size, resize_at, painted, keys, browser, lookup, changed}}
     case _ _ True{} TuiState.Browser{trail, None{}, _, menu}:
       on_menu_key(key, menu, trail, lease, size, resize_at, painted, keys, lookup, sound)
@@ -608,43 +543,49 @@ def busy(browser: TuiState.Browser) -> Bool:
 
 def player_bar(browser: TuiState.Browser, sound: PlaybackCoordinator.Sound) -> Panel.Bar:
   match browser:
-    case TuiState.Browser{_, _, _, menu}:
-      ViewModel.sound_bar(sound, Menu.database(menu))
+    case TuiState.Browser{_, _, _, +menu}:
+      ViewModel.sound_bar(PlaybackCoordinator.panel_snapshot(sound), Menu.database(menu), Menu.lyrics_on(menu))
 
-def to_view(browser: TuiState.Browser, bar: Panel.Bar, playing: Maybe<&2, Music.TrackId>) -> ViewModel.View:
-  match browser:
-    case TuiState.Browser{trail, draft, notice, +menu}:
-      ViewModel.snapshot(trail, draft, notice, bar, Menu.database(menu), Menu.snapshot(menu), playing)
+def draw_bar(+menu: Menu.Menu, snapshot: PlaybackSnapshot.PanelSnapshot) -> Panel.Bar:
+  ViewModel.sound_bar(snapshot, Menu.database(menu), Menu.lyrics_on(menu))
 
-def lookup_selected_cover(browser: TuiState.Browser) -> Bool:
-  match browser:
-    case TuiState.Browser{History.Trail{_, History.Page{History.RecentPage{}, _}, _}, _, _, _}:
+def to_view_parts(trail: History.Trail, draft: Maybe<&2, String>, notice: String, +menu: Menu.Menu, bar: Panel.Bar, playing: Maybe<&2, Music.TrackId>, +stream: Maybe<&2, PlaybackSnapshot.StreamInfo>) -> ViewModel.View:
+  ViewModel.snapshot(trail, draft, notice, bar, Menu.database(menu), Menu.snapshot(menu), playing, stream, Menu.lyrics_state(menu))
+
+def lookup_selected_cover(trail: History.Trail) -> Bool:
+  match trail:
+    case History.Trail{_, History.Page{History.RecentPage{}, _}, _}:
       False{}
     case _:
       True{}
 
-def pointer_allowed_closed(usable: Bool, browser: TuiState.Browser) -> Bool:
-  match usable browser:
+def pointer_allowed_closed(usable: Bool, draft: Maybe<&2, String>, menu: Menu.Menu) -> Bool:
+  match usable draft:
     case False{} _:
       False{}
-    case True{} TuiState.Browser{_, Some{_}, _, _}:
+    case True{} Some{_}:
       True{}
-    case True{} other:
-      Bool.not(busy(other))
+    case True{} None{}:
+      Bool.not(Menu.editing(menu))
 
-def pointer_allowed_opened(opened: Bool, usable: Bool, browser: TuiState.Browser) -> Bool:
+def pointer_allowed_opened(opened: Bool, usable: Bool, +draft: Maybe<&2, String>, menu: Menu.Menu) -> Bool:
   match opened:
     case True{}:
       usable
     case False{}:
-      pointer_allowed_closed(usable, browser)
+      pointer_allowed_closed(usable, draft, menu)
 
-def pointer_allowed(usable: Bool, app: App.Menu, browser: TuiState.Browser) -> Bool:
-  pointer_allowed_opened(App.opened(app), usable, browser)
+def pointer_allowed(usable: Bool, app: App.Menu, +draft: Maybe<&2, String>, menu: Menu.Menu) -> Bool:
+  pointer_allowed_opened(App.opened(app), usable, draft, menu)
 
-def clickable_regions(+size: Layout.Viewport, browser: TuiState.Browser, +app: App.Menu, view: ViewModel.View, geo: Panel.Geometry, bar: Panel.Bar, status: String) -> List<&2, Mouse.Region>:
-  TuiPrepare.regions_for(pointer_allowed(Layout.usable(size), app, browser), app, Layout.frame(size), view, geo, bar, status)
-
+def pointer_regions(+size: Layout.Viewport, browser: TuiState.Browser, +app: App.Menu, +sound: PlaybackCoordinator.Sound) -> List<&2, Mouse.Region>:
+  match browser:
+    case TuiState.Browser{trail, +draft, notice, +menu}:
+      +layout = Layout.frame(size)
+      allowed = pointer_allowed(Layout.usable(size), app, draft, menu)
+      +bar = draw_bar(menu, PlaybackCoordinator.panel_snapshot(sound))
+      view = to_view_parts(trail, draft, notice, menu, bar, PlaybackCoordinator.active_track(sound), PlaybackCoordinator.stream_info(sound))
+      TuiPrepare.regions_for(allowed, app, layout, view, Panel.geometry(layout, bar), bar, PlaybackCoordinator.notice(sound))
 
 def navigate_key(+key: Keys.Key, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: TuiState.Browser, +lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   match browser:
@@ -674,9 +615,9 @@ def app_action(target: Mouse.Target, +app: App.Menu, session: TuiState.Session) 
       toggle_app_state(App.is_delete_confirmation(app), app, session)
     case Mouse.ImportPlaylists{} TuiState.Session{lease, size, at, painted, keys, TuiState.Browser{trail, _, _, menu}, lookup, sound}:
       do IO<TuiState.Outcome>:
-        +reply : Menu.Reply <- Menu.import_drift(menu)
-        log_menu(reply)
-        return local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, painted, keys, lookup, sound)
+        +reply : Menu.Reply <- Menu.import_drift(~LibraryComposition.import_drift, menu)
+        BrowserUpdate.log_menu(reply)
+        local_reply(reply, trail, Tty.set_app_menu(lease, App.Closed{}), size, at, painted, keys, lookup, sound)
     case Mouse.QuitApp{} TuiState.Session{lease, _, _, _, _, _, lookup, sound}:
       IO.pure(TuiState.Outcome, TuiState.ExitTui{lease, lookup, sound, 0, ""})
     case Mouse.ContextItem{index} _:
@@ -719,9 +660,7 @@ def keyboard(key: Keys.Key, lease: Tty.Lease, +size: Layout.Viewport, at: Nat, p
       on_key(Tty.app_menu(display), Layout.usable(size), busy(browser), key, TuiState.Session{current, size, at, painted, keys, browser, lookup, sound})
 
 def absolute_volume(value: U32, +sound: PlaybackCoordinator.Sound) -> PlaybackCoordinator.Sound:
-  match sound:
-    case PlaybackCoordinator.Sound{_, _, _, _, _, PlaybackCoordinator.SoundPrefs{_, restore}, _}:
-      PlaybackCoordinator.change_level(value, restore, sound)
+  PlaybackCoordinator.sound_set_volume(value, sound)
 
 def after_like(reply: Menu.Reply, trail: History.Trail, draft: Maybe<&2, String>, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound):
   match reply:
@@ -737,23 +676,29 @@ def with_sound(pair: TuiState.Browser & CatalogService.State, sound: PlaybackCoo
   (page, provider) = pair
   (page, (provider, sound))
 
+def pointer_nav(direction: HistoryComposition.Direction, trail: History.Trail, menu: Menu.Menu, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound)):
+  do IO<TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound)>:
+    moved : HistoryComposition.Changed() <- HistoryComposition.move(direction, trail)
+    browser : TuiState.Browser <- BrowserUpdate.changed_browser(moved, None{}, "", Menu.focus(menu, False{}))
+    return (browser, (lookup, sound))
+
 def pointer_action(action: Mouse.Action, +size: Layout.Viewport, +browser: TuiState.Browser, lookup: CatalogService.State, +sound: PlaybackCoordinator.Sound) -> IO(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound)):
   match action browser:
     case Mouse.Click{Mouse.Search{}} TuiState.Browser{trail, None{}, _, menu}:
       IO.pure(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound),
         (TuiState.Browser{trail, Some{ViewModel.search_query(History.current(trail))}, "", Menu.focus(menu, False{})}, (lookup, sound)))
     case Mouse.Click{Mouse.Back{}} TuiState.Browser{trail, _, _, menu}:
-      IO.pure(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound), (TuiState.Browser{History.back(trail), None{}, "", Menu.focus(menu, False{})}, (lookup, sound)))
+      pointer_nav(HistoryComposition.Back{}, trail, menu, lookup, sound)
     case Mouse.Click{Mouse.Forward{}} TuiState.Browser{trail, _, _, menu}:
-      IO.pure(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound), (TuiState.Browser{History.forward(trail), None{}, "", Menu.focus(menu, False{})}, (lookup, sound)))
+      pointer_nav(HistoryComposition.Forward{}, trail, menu, lookup, sound)
     case Mouse.ScrollBy{down, Mouse.Point{x, y}} _:
       do IO<TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound)>:
         pair : TuiState.Browser & CatalogService.State <- wheel(Layout.usable(size) && Bool.not(busy(browser)), down, x, y, Layout.frame(size), browser, lookup)
         return with_sound(pair, sound)
     case Mouse.Click{Mouse.Like{_}} TuiState.Browser{trail, draft, _, menu}:
       do IO<TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound)>:
-        +reply : Menu.Reply <- Menu.toggle_liked(ViewModel.current_track(sound), menu)
-        log_menu(reply)
+        +reply : Menu.Reply <- Menu.toggle_liked(~LibraryComposition.update, PlaybackCoordinator.current_track(sound), menu)
+        BrowserUpdate.log_menu(reply)
         return after_like(reply, trail, draft, lookup, sound)
     case Mouse.Click{Mouse.Previous{}} _:
       pointer_tune(Reverse{}, browser, lookup, sound)
@@ -763,11 +708,15 @@ def pointer_action(action: Mouse.Action, +size: Layout.Viewport, +browser: TuiSt
       pointer_tune(ForwardTrack{}, browser, lookup, sound)
     case Mouse.Click{Mouse.Shuffle{}} _:
       pointer_tune(Shuffle{}, browser, lookup, sound)
+    case Mouse.Click{Mouse.Repeat{}} _:
+      pointer_tune(RepeatToggle{}, browser, lookup, sound)
+    case Mouse.Click{Mouse.Lyrics{}} TuiState.Browser{trail, draft, _, menu}:
+      IO.pure(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound), (TuiState.Browser{trail, draft, "", Menu.toggle_lyrics(menu)}, (lookup, sound)))
     case Mouse.Slide{Mouse.Volume{}, cell, width, _} _:
       IO.pure(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound), (browser, (lookup, absolute_volume(Controls.slider_value(cell, width, Controls.volume_max()), sound))))
     case Mouse.Slide{Mouse.Seek{_}, cell, width, True{}} _:
       do IO<TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound)>:
-        changed : PlaybackCoordinator.Sound <- PlaybackCoordinator.sound_seek(PlaybackCoordinator.Slider{cell, width}, sound)
+        changed : PlaybackCoordinator.Sound <- AudioComposition.sound_seek(PlaybackCoordinator.Slider{cell, width}, sound)
         return (browser, (lookup, changed))
     case _ _:
       IO.pure(TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound), (browser, (lookup, sound)))
@@ -785,27 +734,6 @@ def choose_row(target: Mouse.Target, browser: TuiState.Browser, visible: Nat) ->
     case _ _:
       browser
 
-def context_for_library(browser: TuiState.Browser) -> TuiState.Browser & List<&2, App.ContextItem>:
-  match browser:
-    case TuiState.Browser{_, _, _, +menu}:
-      (browser, ContextMenu.library_context_items(menu))
-
-def context_for_results(browser: TuiState.Browser) -> TuiState.Browser & List<&2, App.ContextItem>:
-  match browser:
-    case TuiState.Browser{+trail, _, _, +menu}:
-      +page = Navigation.current_page(trail, Menu.database(menu))
-      +db = Menu.database(menu)
-      (browser, ContextMenu.result_context_items(page, db))
-
-def context_for_row(target: Maybe<&2, Mouse.Target>, +browser: TuiState.Browser, visible: Nat) -> TuiState.Browser & List<&2, App.ContextItem>:
-  match target:
-    case Some{Mouse.LibraryRow{index}}:
-      context_for_library(choose_row(Mouse.LibraryRow{index}, browser, visible))
-    case Some{Mouse.ResultRow{index}}:
-      context_for_results(choose_row(Mouse.ResultRow{index}, browser, visible))
-    case _:
-      (browser, [])
-
 def show_context_decide(items: List<&2, App.ContextItem>, is_open: Bool, point: Mouse.Point, session: TuiState.Session) -> IO(TuiState.Outcome):
   match items is_open:
     case Nil{} True{}:
@@ -815,20 +743,21 @@ def show_context_decide(items: List<&2, App.ContextItem>, is_open: Bool, point: 
     case _ _:
       show_context_if(items, point, session)
 
-def show_context_or_close(items: List<&2, App.ContextItem>, point: Mouse.Point, app: App.Menu, session: TuiState.Session) -> IO(TuiState.Outcome):
-  show_context_decide(items, App.opened(app), point, session)
-
-def context_pointer_pair(pair: TuiState.Browser & List<&2, App.ContextItem>, point: Mouse.Point, app: App.Menu, mouse: Mouse.State, session: TuiState.Session) -> IO(TuiState.Outcome):
-  (updated, items) = pair
+def context_on_row(target: Mouse.Target, library_focus: Bool, point: Mouse.Point, opened: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
   match session:
-    case TuiState.Session{lease, size, at, painted, keys, _, lookup, sound}:
-      current : TuiState.Session = TuiState.Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, updated, lookup, sound}
-      show_context_or_close(items, point, app, current)
+    case TuiState.Session{lease, +size, at, painted, keys, browser, lookup, sound}:
+      +selected = choose_row(target, browser, Layout.visible_rows(Layout.frame(size)))
+      items = context_items(library_focus, selected)
+      show_context_decide(items, opened, point, TuiState.Session{lease, size, at, painted, keys, selected, lookup, sound})
 
-def context_pointer(target: Maybe<&2, Mouse.Target>, point: Mouse.Point, app: App.Menu, mouse: Mouse.State, session: TuiState.Session) -> IO(TuiState.Outcome):
-  match session:
-    case TuiState.Session{_, +size, _, _, _, +browser, _, _}:
-      context_pointer_pair(context_for_row(target, browser, Layout.visible_rows(Layout.frame(size))), point, app, mouse, session)
+def context_pointer(target: Maybe<&2, Mouse.Target>, point: Mouse.Point, opened: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match target:
+    case Some{Mouse.LibraryRow{index}}:
+      context_on_row(Mouse.LibraryRow{index}, True{}, point, opened, session)
+    case Some{Mouse.ResultRow{index}}:
+      context_on_row(Mouse.ResultRow{index}, False{}, point, opened, session)
+    case _:
+      show_context_decide([], opened, point, session)
 
 def row_activation(double: Bool, state: TuiState.Session) -> IO(TuiState.Outcome):
   match double state:
@@ -849,31 +778,32 @@ def ranked_row(rank: +Sigma<Bool, _ => Mouse.State>, target: Mouse.Target, state
     case (_, mouse) _ TuiState.Session{lease, size, at, painted, keys, browser, lookup, sound}:
       IO.pure(TuiState.Outcome, TuiState.Continue{TuiState.Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound}})
 
-def pointer_dispatch(row: Maybe<&2, Mouse.Target>, action: Mouse.Action, mouse: Mouse.State, session: TuiState.Session) -> IO(TuiState.Outcome):
+def pointer_dispatch(row: Maybe<&2, Mouse.Target>, action: Mouse.Action, session: TuiState.Session) -> IO(TuiState.Outcome):
   match row session:
-    case Some{+target} current:
+    case Some{+target} TuiState.Session{Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, +mouse, supported, sent, art, app}}, size, at, painted, keys, browser, lookup, sound}:
       do IO<TuiState.Outcome>:
         now : Nat <- IO.now()
+        current : TuiState.Session = TuiState.Session{Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, mouse, supported, sent, art, app}}, size, at, painted, keys, browser, lookup, sound}
         ranked_row(Mouse.rank_click(mouse, target, now), target, current)
     case None{} TuiState.Session{lease, +size, at, painted, keys, browser, lookup, sound}:
       do IO<TuiState.Outcome>:
         result : TuiState.Browser & (CatalogService.State & PlaybackCoordinator.Sound) <- pointer_action(action, size, browser, lookup, sound)
-        return pointer_out(result, Tty.set_mouse(lease, mouse), size, at, painted, keys)
+        return pointer_out(result, lease, size, at, painted, keys)
 
-def app_pointer(+action: Mouse.Action, +app: App.Menu, outside: Bool, mouse: Mouse.State, session: TuiState.Session) -> IO(TuiState.Outcome):
-  match action outside session:
-    case _ True{} TuiState.Session{lease, size, at, painted, keys, browser, lookup, sound}:
-      close_app(app, App.selected_point(app), TuiState.Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound})
-    case Mouse.Click{Mouse.AppMenu{}} _ TuiState.Session{lease, size, at, painted, keys, browser, lookup, sound}:
-      app_action(Mouse.AppMenu{}, app, TuiState.Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound})
-    case Mouse.Click{Mouse.ImportPlaylists{}} _ _:
+def app_pointer(+action: Mouse.Action, +app: App.Menu, outside: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match action outside:
+    case _ True{}:
+      close_app(app, App.selected_point(app), session)
+    case Mouse.Click{Mouse.AppMenu{}} _:
+      app_action(Mouse.AppMenu{}, app, session)
+    case Mouse.Click{Mouse.ImportPlaylists{}} _:
       app_action(Mouse.ImportPlaylists{}, app, session)
-    case Mouse.Click{Mouse.QuitApp{}} _ _:
+    case Mouse.Click{Mouse.QuitApp{}} _:
       app_action(Mouse.QuitApp{}, app, session)
-    case Mouse.Click{Mouse.ContextItem{index}} _ _:
+    case Mouse.Click{Mouse.ContextItem{index}} _:
       app_action(Mouse.ContextItem{index}, app, session)
-    case _ _ _:
-      pointer_dispatch(Mouse.row_click(action), action, mouse, session)
+    case _ _:
+      pointer_dispatch(Mouse.row_click(action), action, session)
 
 def outside_press(event: Mouse.PointerEvent, opened: Bool, regions: List<&2, Mouse.Region>) -> Bool:
   match event opened:
@@ -896,31 +826,41 @@ def blur_search(outside: Bool, +browser: TuiState.Browser) -> TuiState.Browser:
     case _ _:
       browser
 
-def pointer_routed(reply: Mouse.Response, hovered: Maybe<&2, App.Menu>, modal: Bool, app: App.Menu, outside: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
-  match reply hovered modal session:
-    case Mouse.Response{mouse, _} Some{next} _ TuiState.Session{lease, size, at, painted, keys, browser, lookup, sound}:
-      show_app(next, TuiState.Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound})
-    case Mouse.Response{mouse, Mouse.ContextClick{target, point}} _ _ _:
-      context_pointer(target, point, app, mouse, session)
-    case Mouse.Response{mouse, Mouse.ScrollBy{_, _}} _ True{} _:
-      pointer_dispatch(None{}, Mouse.NoneTaken{}, mouse, session)
-    case Mouse.Response{mouse, action} _ _ _:
-      app_pointer(action, app, outside, mouse, session)
+def session_mouse(mouse: Mouse.State, session: TuiState.Session) -> TuiState.Session:
+  match session:
+    case TuiState.Session{lease, size, at, painted, keys, browser, lookup, sound}:
+      TuiState.Session{Tty.set_mouse(lease, mouse), size, at, painted, keys, browser, lookup, sound}
+
+def pointer_unhovered(action: Mouse.Action, modal: Bool, app: App.Menu, outside: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match action modal:
+    case Mouse.ContextClick{target, point} _:
+      context_pointer(target, point, modal, session)
+    case Mouse.ScrollBy{_, _} True{}:
+      IO.pure(TuiState.Outcome, TuiState.Continue{session})
+    case current_action _:
+      app_pointer(current_action, app, outside, session)
+
+def pointer_reply(reply: Mouse.Response, hovered: Maybe<&2, App.Menu>, modal: Bool, app: App.Menu, outside: Bool, session: TuiState.Session) -> IO(TuiState.Outcome):
+  match reply hovered:
+    case Mouse.Response{mouse, _} Some{next}:
+      show_app(next, session_mouse(mouse, session))
+    case Mouse.Response{mouse, action} None{}:
+      pointer_unhovered(action, modal, app, outside, session_mouse(mouse, session))
+
+def route_pointer(+event: Mouse.PointerEvent, +regions: List<&2, Mouse.Region>, +app: App.Menu, mouse: Mouse.State, session: TuiState.Session) -> IO(TuiState.Outcome):
+  +modal = App.opened(app)
+  reply = Mouse.route(event, Mouse.reconcile(mouse, regions), regions)
+  hovered = App.hover(event, regions, app)
+  outside = outside_press(event, modal, regions)
+  pointer_reply(reply, hovered, modal, app, outside, session)
 
 def on_pointer(+event: Mouse.PointerEvent, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +browser: TuiState.Browser, lookup: CatalogService.State, +sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   match lease:
-    case Tty.Lease{device, saved, input, output, +display}:
-      match display:
-        case Tty.Display{_, mouse, _, _, _, +app}:
-          +bar = player_bar(browser, sound)
-          +playing = ViewModel.active_track(sound)
-          view = to_view(browser, bar, playing)
-          +regions = clickable_regions(size, browser, app, view, Panel.geometry(Layout.frame(size), bar), bar, ViewModel.sound_notice(sound))
-          +modal = App.opened(app)
-          +reply = Mouse.route(event, Mouse.reconcile(mouse, regions), regions)
-          +updated = blur_search(outside_search_click(event, regions), browser)
-          pointer_routed(reply, App.hover(event, regions, app), modal, app, outside_press(event, modal, regions),
-            TuiState.Session{Tty.Lease{device, saved, input, output, display}, size, resize_at, painted, keys, updated, lookup, sound})
+    case Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, +mouse, supported, sent, art, +app}}:
+      +regions = pointer_regions(size, browser, app, sound)
+      updated = blur_search(outside_search_click(event, regions), browser)
+      session : TuiState.Session = TuiState.Session{Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, mouse, supported, sent, art, app}}, size, resize_at, painted, keys, updated, lookup, sound}
+      route_pointer(event, regions, app, mouse, session)
 
 def input_received(input: Tty.Input, size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, browser: TuiState.Browser, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   match input:
@@ -948,46 +888,61 @@ def fill_visible(+browser: TuiState.Browser, lookup: CatalogService.State, layou
   match browser layout:
     case TuiState.Browser{_, _, _, menu} Layout.Frame{_, _, Layout.Columns{left, _, _}, _}:
       +show_results = Bool.not(Layout.library_in_list(left, Menu.focused(menu)))
-      request_more(usable && show_results && Bool.not(busy(browser)), browser, lookup, visible, False{})
+      BrowserUpdate.request_more(usable && show_results && Bool.not(busy(browser)), browser, lookup, visible, False{})
 
 
-def after_draw(result: Render.DrawResult, size: Layout.Viewport, resize_at: Nat, keys: Keys.State, browser: TuiState.Browser, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
+def after_draw(result: Render.DrawResult, browser: TuiState.Browser, lookup: CatalogService.State, size: Layout.Viewport, resize_at: Nat, keys: Keys.State, sound: PlaybackCoordinator.Sound) -> IO(TuiState.Outcome):
   match result:
     case Render.Drawn{lease, frame}:
       read_next(TuiState.Session{lease, size, resize_at, Some{frame}, keys, browser, lookup, sound})
     case Render.Failed{lease, code, cause}:
       IO.pure(TuiState.Outcome, TuiState.ExitTui{lease, lookup, sound, code, "Terminal output: " ++ cause})
 
-def draw_browser(pair: TuiState.Browser & CatalogService.State, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +sound: PlaybackCoordinator.Sound, now: Nat) -> IO(TuiState.Outcome):
-  match pair lease:
-    case (+browser, lookup) Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, mouse, pointer_supported, sent, art, +app}}:
-      +bar = player_bar(browser, sound)
-      +playing = ViewModel.active_track(sound)
-      +view = to_view(browser, bar, playing)
-      +notice = ViewModel.sound_notice(sound)
-      +detail_lookup = lookup_selected_cover(browser)
-      +allowed = pointer_allowed(Layout.usable(size), app, browser)
+def draw_browser(browser: TuiState.Browser, lease: Tty.Lease, +size: Layout.Viewport, painted: Maybe<&2, Frame.Painted>, +sound: PlaybackCoordinator.Sound, now: Nat) -> IO(Render.DrawResult):
+  match browser lease:
+    case TuiState.Browser{+trail, +draft, notice, +menu} Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, mouse, pointer_supported, sent, art, +app}}:
+      snapshot = PlaybackCoordinator.panel_snapshot(sound)
+      playing = PlaybackCoordinator.active_track(sound)
+      snd_notice = PlaybackCoordinator.notice(sound)
+      stream = PlaybackCoordinator.stream_info(sound)
+      +bar = draw_bar(menu, snapshot)
+      view = to_view_parts(trail, draft, notice, menu, bar, playing, stream)
+      detail = lookup_selected_cover(trail)
+      allowed = pointer_allowed(Layout.usable(size), app, draft, menu)
       current : Tty.Lease = Tty.Lease{device, saved, input, output, Tty.Display{backgrounds, mouse, pointer_supported, sent, art, app}}
-      request : Render.Input = Render.Input{current, size, painted, view, bar, notice, detail_lookup, allowed, now}
-      do IO<TuiState.Outcome>:
-        result : Render.DrawResult <- TuiDraw.draw(request)
-        after_draw(result, size, resize_at, keys, browser, lookup, sound)
+      request : Render.Input = Render.Input{current, size, painted, view, bar, snd_notice, detail, allowed, now}
+      TuiDraw.draw(request)
 
-def pulse_draw(pair: TuiState.Browser & CatalogService.State, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, sound: PlaybackCoordinator.Sound, now: Nat) -> IO(TuiState.Outcome):
+
+def draw_filled(filled: TuiState.Browser & CatalogService.State, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +sound: PlaybackCoordinator.Sound, now: Nat) -> IO(TuiState.Outcome):
+  match filled:
+    case (+browser, lookup):
+      do IO<TuiState.Outcome>:
+        result : Render.DrawResult <- draw_browser(browser, lease, size, painted, sound, now)
+        after_draw(result, browser, lookup, size, resize_at, keys, sound)
+
+def pulse_draw(pair: TuiState.Browser & CatalogService.State, lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, +sound: PlaybackCoordinator.Sound, now: Nat) -> IO(TuiState.Outcome):
   (page, provider) = pair
   do IO<TuiState.Outcome>:
     +layout : Layout.Frame = Layout.frame(size)
     +visible : Nat = Layout.visible_rows(layout)
-    filled : TuiState.Browser & CatalogService.State <- fill_visible(clamp_lists(page, visible), provider, layout, Layout.usable(size), visible)
-    draw_browser(filled, lease, size, resize_at, painted, keys, sound, now)
+    filled : TuiState.Browser & CatalogService.State <- fill_visible(BrowserUpdate.clamp_lists(page, visible), provider, layout, Layout.usable(size), visible)
+    draw_filled(filled, lease, size, resize_at, painted, keys, sound, now)
+
+def pulse_after(page: TuiState.Browser & CatalogService.State, +audio: PlaybackCoordinator.Sound, device: String, saved: String, input: Tty.InputQueue, output: File, +display: Tty.Display, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, now: Nat) -> IO(TuiState.Outcome):
+  match page:
+    case (current, provider):
+      do IO<TuiState.Outcome>:
+        polled : TuiState.Browser <- BrowserUpdate.lyrics_poll(current, PlaybackCoordinator.current_track(audio))
+        pulse_draw((polled, provider), Tty.Lease{device, saved, input, output, display}, Tty.fit_size(display, size), resize_at, painted, keys, audio, now)
 
 def pulse(lease: Tty.Lease, +size: Layout.Viewport, resize_at: Nat, painted: Maybe<&2, Frame.Painted>, keys: Keys.State, browser: TuiState.Browser, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound, now: Nat) -> IO(TuiState.Outcome):
   match lease:
     case Tty.Lease{device, saved, input, output, +display}:
       do IO<TuiState.Outcome>:
-        page : TuiState.Browser & CatalogService.State <- search_poll(browser, lookup)
-        audio : PlaybackCoordinator.Sound <- PlaybackCoordinator.sound_poll(sound)
-        pulse_draw(page, Tty.Lease{device, saved, input, output, display}, Tty.fit_size(display, size), resize_at, painted, keys, audio, now)
+        page : TuiState.Browser & CatalogService.State <- BrowserUpdate.search_poll(browser, lookup)
+        audio : PlaybackCoordinator.Sound <- AudioComposition.sound_poll(sound)
+        pulse_after(page, audio, device, saved, input, output, display, size, resize_at, painted, keys, now)
 
 def fit_app(usable: Bool, lease: Tty.Lease) -> Tty.Lease:
   match usable:
@@ -1033,14 +988,12 @@ def finish(result: Result<&2, &2, String, Unit>, code: U32, cause: String) -> IO
       Errors.die(Unit, "fullscreen cleanup", 1, cause ++ " " ++ cleanup)
 
 def close(lease: Tty.Lease, lookup: CatalogService.State, sound: PlaybackCoordinator.Sound, code: U32, cause: String) -> IO(Unit):
-  match sound:
-    case PlaybackCoordinator.Sound{_, worker, _, _, _, _, _}:
-      do IO<Unit>:
-        done : Result<&2, &2, String, Unit> <- Tty.release(lease)
-        Cache.stop_fills()
-        PlaybackCoordinator.release_worker(worker)
-        CatalogService.close(lookup)
-        finish(done, code, cause)
+  do IO<Unit>:
+    done : Result<&2, &2, String, Unit> <- Tty.release(lease)
+    AudioComposition.release_sound(sound)
+    AudioComposition.shutdown_cache()
+    CatalogService.close(lookup)
+    finish(done, code, cause)
 
 def loop(fuel: Nat, outcome: TuiState.Outcome) -> IO(Unit):
   match fuel outcome:
@@ -1061,32 +1014,23 @@ def start(open: Result<&2, &1, String, Tty.Lease>, menu: Menu.Menu, family: Cata
     case Done{lease}:
       do IO<Unit>:
         lookup : CatalogService.State <- CatalogService.initial(family)
-        sound : PlaybackCoordinator.Sound = PlaybackCoordinator.Sound{Playback.State{0n, Playback.Idle{}}, None{}, PlaybackCoordinator.TrackView{None{}, 0, 0, None{}, None{}, ""}, Queue.Queue{[], 0n}, None{}, PlaybackCoordinator.SoundPrefs{Playback.Settings{False{}, 70}, 70}, None{}}
+        sound : PlaybackCoordinator.Sound = PlaybackCoordinator.initial_sound()
         loop(10000000n, TuiState.Continue{TuiState.Session{lease, Layout.viewport(0n, 0n), 0n, None{}, Keys.Ground{}, TuiState.Browser{History.initial(), None{}, "", menu}, lookup, sound}})
 
-def loaded(result: Result<&2, &2, String, Library.Library>, directory: String) -> IO(Unit):
+def loaded(result: Result<&2, &2, String, LibraryService.Opened>) -> IO(Unit):
   match result:
     case Fail{cause}:
-      Errors.die(Unit, "library startup", 1, "Library: " ++ cause)
-    case Done{db}:
+      Errors.die(Unit, "library startup", 1, cause)
+    case Done{LibraryService.Opened{directory, db}}:
       do IO<Unit>:
         Cache.prepare_artwork()
         input : File <- TerminalIO.open_stream("/dev/stdin", "r", "input")
         output : File <- TerminalIO.open_stream("/dev/stdout", "a", "output")
-        +family : Catalog.AddressFamily <- Catalog.probe_ipv6()
+        +family : Catalog.AddressFamily <- CatalogComposition.probe_ipv6()
         lease : Result<&2, &1, String, Tty.Lease> <- Tty.acquire(input, output, family)
         start(lease, Menu.init(directory, db), family)
 
-def open_directory(result: Result<&2, &2, String, String>) -> IO(Unit):
-  match result:
-    case Fail{cause}:
-      Errors.die(Unit, "library startup", 1, cause)
-    case Done{+dir}:
-      do IO<Unit>:
-        db : Result<&2, &2, String, Library.Library> <- LibraryService.load(dir)
-        loaded(db, dir)
-
 def run() -> IO(Unit):
   do IO<Unit>:
-    directory : Result<&2, &2, String, String> <- LibraryService.directory()
-    open_directory(directory)
+    library : Result<&2, &2, String, LibraryService.Opened> <- LibraryComposition.open()
+    loaded(library)

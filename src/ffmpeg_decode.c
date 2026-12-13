@@ -4,9 +4,13 @@
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 #include <libswresample/swresample.h>
+#include <pthread.h>
 #include <stdatomic.h>
 
 static atomic_bool playtone_cache_quitting;
+static pthread_mutex_t playtone_cache_gate = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t playtone_cache_idle = PTHREAD_COND_INITIALIZER;
+static unsigned playtone_cache_active;
 
 // Only the playback worker owns this decoder. Each effect returns the same
 // affine reader, except close, which consumes it. No FFmpeg call owns ALSA.
@@ -20,12 +24,17 @@ typedef struct {
   int rate, format, stream, source_rate;
   int input_eof, codec_eof, resampler_eof;
   bool cache_job, remote;
+  const atomic_bool *open_cancel;
   int64_t seek_us;
   uint64_t deadline;
   int16_t *samples;
   size_t capacity;
   int offset, frames;
 } PlaytoneAv;
+
+// Set while a cache-fill decode runs on this thread, so test fixtures can
+// tell fill opens apart from playback opens.
+_Thread_local bool playtone_cache_reader;
 
 typedef struct {
   PlaytoneAv *reader;
@@ -36,7 +45,8 @@ typedef struct {
 
 static int playtone_av_interrupted(void *opaque) {
   PlaytoneAv *reader = opaque;
-  return (reader->cache_job && atomic_load(&playtone_cache_quitting)) || io_tick() >= reader->deadline;
+  return (reader->open_cancel && atomic_load_explicit(reader->open_cancel, memory_order_relaxed)) ||
+    (reader->cache_job && atomic_load(&playtone_cache_quitting)) || io_tick() >= reader->deadline;
 }
 
 static void playtone_av_deadline(PlaytoneAv *reader) {
@@ -126,14 +136,6 @@ static int playtone_av_init(PlaytoneAvOpen *request) {
     avcodec_flush_buffers(reader->codec);
   }
   return 0;
-}
-
-static void playtone_av_open_call(IoWork *w) {
-  PlaytoneAvOpen *request = (void *)w->data;
-  request->reader->remote = *request->agent != '\0';
-  playtone_av_deadline(request->reader);
-  request->error = playtone_av_init(request);
-  if (request->error < 0) playtone_av_free(request->reader);
 }
 
 static int playtone_av_resample(PlaytoneAv *reader, const uint8_t *const *input, int count) {
@@ -249,6 +251,51 @@ static int playtone_av_fill(PlaytoneAv *reader) {
   return 0;
 }
 
+static void playtone_av_open_call(IoWork *w) {
+  PlaytoneAvOpen *request = (void *)w->data;
+  PlaytoneAv *reader = request->reader;
+  reader->remote = *request->agent != '\0';
+  reader->deadline = io_tick() + (reader->remote ? UINT64_C(12000000000) : UINT64_C(6500000000));
+
+  int rc = playtone_av_init(request);
+  // Keep the startup deadline and cancellation flag through the first PCM block.
+  if (rc >= 0 && reader->remote) rc = playtone_av_fill(reader);
+  if (reader->remote && io_tick() >= reader->deadline) rc = AVERROR(ETIMEDOUT);
+  reader->open_cancel = NULL;
+  request->error = rc;
+  if (rc < 0) playtone_av_free(reader);
+}
+
+static uint64_t playtone_av_words(Term low, Term high) {
+  return (uint64_t)(u32)low | ((uint64_t)(u32)high << 32);
+}
+
+#ifdef CID(new_open_signal)
+static Term playtone_av_signal_new(Env e, Term *fields, IoWork *w) {
+  (void)fields;
+  (void)w;
+  atomic_bool *signal = io_mem(malloc(sizeof(*signal)));
+  atomic_init(signal, false);
+  uint64_t bits = (uintptr_t)signal;
+  return io_node(e, CID(OpenSignal), (u32)bits, (u32)(bits >> 32));
+}
+
+static Term playtone_av_signal_cancel(Env e, Term *fields, IoWork *w) {
+  (void)e;
+  (void)w;
+  atomic_bool *signal = (void *)(uintptr_t)playtone_av_words(fields[0], fields[1]);
+  atomic_store_explicit(signal, true, memory_order_relaxed);
+  return term_pak(CID(Unit), 0);
+}
+
+static Term playtone_av_signal_free(Env e, Term *fields, IoWork *w) {
+  (void)e;
+  (void)w;
+  free((void *)(uintptr_t)playtone_av_words(fields[0], fields[1]));
+  return term_pak(CID(Unit), 0);
+}
+#endif
+
 // Bend 2.0.40 does not provide custom opaque handle types. Reader is a
 // private affine constructor with two machine words, packed only here.
 static Term playtone_av_handle(Env e, PlaytoneAv *reader) {
@@ -259,7 +306,7 @@ static Term playtone_av_handle(Env e, PlaytoneAv *reader) {
 static PlaytoneAv *playtone_av_take(Env e, Term term) {
   Term words[2];
   spare_free(e, cls_fit(2), ctr_take(e, term, 2, words));
-  return (PlaytoneAv *)(uintptr_t)((uint64_t)(u32)words[0] | ((uint64_t)(u32)words[1] << 32));
+  return (PlaytoneAv *)(uintptr_t)playtone_av_words(words[0], words[1]);
 }
 
 static Term playtone_av_error(Env e, int code, const char *operation) {
@@ -295,6 +342,7 @@ static Term playtone_av_open_run(Env e, Term *f, IoWork *w) {
   request->start_ms = (u32)f[2];
   request->rate = (u32)f[3];
   request->reader = io_mem(calloc(1, sizeof(*request->reader)));
+  request->reader->open_cancel = (void *)(uintptr_t)playtone_av_words(f[4], f[5]);
   w->data = (void *)request;
   return io_work(w, playtone_av_open_call, playtone_av_open_pack);
 }
@@ -362,19 +410,35 @@ static Term playtone_av_close_run(Env e, Term *f, IoWork *w) {
 
 typedef struct {
   char *directory, *id, *text, *source, *agent, *cover_url;
-  uint32_t rate, expiration, operation;
+  uint32_t rate, expiration, operation, frames;
   int error, av_error;
   PlaytoneRecent *rows;
   size_t count;
   bool cached;
+  enum { PT_READY, PT_BUSY, PT_CANCELLED } fill_outcome;
 } PlaytoneCacheWork;
 
-enum { PT_LOOKUP, PT_RECORD, PT_SCAN, PT_FILL };
+enum { PT_LOOKUP, PT_RECORD, PT_SCAN, PT_PROGRESS, PT_FILL };
+
+static bool pt_start_fill(void) {
+  pthread_mutex_lock(&playtone_cache_gate);
+  bool live = !atomic_load(&playtone_cache_quitting);
+  if (live) ++playtone_cache_active;
+  pthread_mutex_unlock(&playtone_cache_gate);
+  return live;
+}
+
+static void pt_end_fill(void) {
+  pthread_mutex_lock(&playtone_cache_gate);
+  if (--playtone_cache_active == 0) pthread_cond_broadcast(&playtone_cache_idle);
+  pthread_mutex_unlock(&playtone_cache_gate);
+}
 
 static int pt_decode_file(PlaytoneCacheWork *work, int fd, uint32_t *length) {
   PlaytoneAv *reader = calloc(1, sizeof(*reader));
   if (!reader) return ENOMEM;
   reader->cache_job = true;
+  playtone_cache_reader = true;
   reader->remote = *work->agent != '\0';
   PlaytoneAvOpen request = {reader, work->source, work->agent, 0, work->rate, 0};
   playtone_av_deadline(reader);
@@ -402,10 +466,24 @@ static int pt_decode_file(PlaytoneCacheWork *work, int fd, uint32_t *length) {
     reader->offset = reader->frames;
   }
   playtone_av_free(reader);
+  playtone_cache_reader = false;
 
-  if (atomic_load(&playtone_cache_quitting)) return ECANCELED;
+  if (atomic_load(&playtone_cache_quitting)) {
+    work->fill_outcome = PT_CANCELLED;
+    return error;
+  }
   work->av_error = rc < 0 ? rc : 0;
   if (!error && !work->av_error && !*length) return ENODATA;
+  return error;
+}
+
+static int pt_publish_fill(PlaytoneCacheWork *work, int dir, const char *temporary, const char *name) {
+  // Serialize the final rename with shutdown. Never wait for a directory under this gate.
+  pthread_mutex_lock(&playtone_cache_gate);
+  int error = 0;
+  if (atomic_load(&playtone_cache_quitting)) work->fill_outcome = PT_CANCELLED;
+  else if (renameat(dir, temporary, dir, name) < 0) error = errno;
+  pthread_mutex_unlock(&playtone_cache_gate);
   return error;
 }
 
@@ -414,10 +492,16 @@ static int pt_decode_file(PlaytoneCacheWork *work, int fd, uint32_t *length) {
 static int pt_fill(PlaytoneCacheWork *work, int dir, const char *name) {
   uint8_t head[PT_HEADER];
   int prior = pt_open(dir, name, O_RDONLY);
-  if (prior < 0) return errno;
-  int error = pt_read_header(prior, head, work->rate, NULL);
-  close(prior);
-  if (error || pt_le32(head + PT_DATA)) return error;
+  int error = 0;
+  if (prior < 0) {
+    // Fill can start before the track qualifies for history: no prior file
+    // yet, publish synthesizes the header from the fill metadata instead.
+    if (errno != ENOENT) return errno;
+  } else {
+    error = pt_read_header(prior, head, work->rate, NULL);
+    close(prior);
+    if (error || pt_le32(head + PT_DATA)) return error;
+  }
 
   char temporary[17];
   pt_name(temporary, work->id, ".part");
@@ -426,7 +510,9 @@ static int pt_fill(PlaytoneCacheWork *work, int dir, const char *name) {
   if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
     error = errno;
     close(fd);
-    return error == EWOULDBLOCK ? 0 : error;
+    if (error != EWOULDBLOCK) return error;
+    work->fill_outcome = PT_BUSY;
+    return 0;
   }
   struct stat info;
   if (fstat(fd, &info) < 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1) {
@@ -439,7 +525,13 @@ static int pt_fill(PlaytoneCacheWork *work, int dir, const char *name) {
   uint32_t length = 0, cover_size = 0;
   int cover_error = 0;
   if (!error) error = pt_decode_file(work, fd, &length);
-  if (!error && !work->av_error && !atomic_load(&playtone_cache_quitting)) {
+  if (!error && !work->av_error && work->fill_outcome == PT_READY) {
+    // From this point on, growing file size can include artwork rather than PCM.
+    uint8_t pcm_size[4];
+    pt_put32(pcm_size, length);
+    error = pt_write(fd, pcm_size, sizeof(pcm_size), PT_DATA);
+  }
+  if (!error && !work->av_error && work->fill_outcome == PT_READY && !atomic_load(&playtone_cache_quitting)) {
     CoverBuffer cover = {0};
     AVFrame *validated = pt_catalog_cover(dir, work->id, work->cover_url, &cover, &cover_error, &playtone_cache_quitting);
     if (validated) {
@@ -449,26 +541,68 @@ static int pt_fill(PlaytoneCacheWork *work, int dir, const char *name) {
     av_frame_free(&validated);
     free(cover.bytes);
   }
-  if (!error && !work->av_error && fdatasync(fd) < 0) error = errno;
+  if (!error && !work->av_error && work->fill_outcome == PT_READY && fdatasync(fd) < 0) error = errno;
 
   if (flock(dir, LOCK_EX) < 0 && !error) error = errno;
-  if (!error && !work->av_error) {
+  if (!error && !work->av_error && work->fill_outcome == PT_READY) {
     prior = pt_open(dir, name, O_RDONLY);
     if (prior < 0) {
-      error = errno;
+      if (errno != ENOENT) {
+        error = errno;
+      } else {
+        size_t length_text = strlen(work->text);
+        if (!length_text || length_text > PT_META) error = EINVAL;
+        else {
+          pt_header(head, work->rate);
+          pt_put32(head + PT_META_LENGTH, (uint32_t)length_text);
+          memcpy(head + PT_TEXT, work->text, length_text);
+        }
+      }
     } else {
       error = pt_read_header(prior, head, work->rate, NULL);
       close(prior);
     }
     if (!error && !pt_le32(head + PT_DATA)) {
       error = pt_save_header(fd, head, length, cover_size);
-      if (!error && atomic_load(&playtone_cache_quitting)) error = ECANCELED;
-      if (!error && renameat(dir, temporary, dir, name) < 0) error = errno;
+      if (!error) error = pt_publish_fill(work, dir, temporary, name);
     }
   }
   if (unlinkat(dir, temporary, 0) < 0 && errno != ENOENT && !error) error = errno;
   close(fd);
   return error ? error : cover_error;
+}
+
+static int pt_progress(PlaytoneCacheWork *work, int dir, const char *wav) {
+  uint8_t head[PT_HEADER];
+  int fd = pt_open(dir, wav, O_RDONLY);
+  if (fd >= 0) {
+    int error = pt_read_header(fd, head, work->rate, NULL);
+    close(fd);
+    if (error) return error;
+    work->frames = pt_le32(head + PT_DATA) / 4;
+    if (work->frames) return 0;
+  } else if (errno != ENOENT) {
+    return errno;
+  }
+
+  char part[17];
+  pt_name(part, work->id, ".part");
+  fd = pt_open(dir, part, O_RDONLY);
+  if (fd < 0) return errno == ENOENT ? 0 : errno;
+  struct stat info;
+  int error = fstat(fd, &info) < 0 ? errno : 0;
+  if (!error && (!S_ISREG(info.st_mode) || info.st_nlink != 1)) error = EINVAL;
+  if (!error && info.st_size > PT_HEADER) {
+    uint8_t pcm_size[4];
+    error = pt_read(fd, pcm_size, sizeof(pcm_size), PT_DATA);
+    if (!error) {
+      uint32_t length = pt_le32(pcm_size);
+      uint64_t bytes = (uint64_t)(info.st_size - PT_HEADER);
+      work->frames = (uint32_t)((length && length < bytes ? length : bytes) / 4);
+    }
+  }
+  close(fd);
+  return error;
 }
 
 static int pt_cache_at(PlaytoneCacheWork *work, int dir) {
@@ -493,6 +627,7 @@ static int pt_cache_at(PlaytoneCacheWork *work, int dir) {
   char name[17];
   pt_name(name, work->id, ".wav");
   if (work->operation == PT_FILL) return pt_fill(work, dir, name);
+  if (work->operation == PT_PROGRESS) return pt_progress(work, dir, name);
   if (work->operation != PT_LOOKUP) return EINVAL;
 
   uint8_t head[PT_HEADER];
@@ -506,17 +641,25 @@ static int pt_cache_at(PlaytoneCacheWork *work, int dir) {
 
 static void pt_cache_call(IoWork *w) {
   PlaytoneCacheWork *work = (void *)w->data;
-  if (atomic_load(&playtone_cache_quitting) && work->operation == PT_FILL) return;
+  const bool fill = work->operation == PT_FILL;
+  if (fill && !pt_start_fill()) {
+    work->fill_outcome = PT_CANCELLED;
+    return;
+  }
 
   int dir = open(work->directory, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
   if (dir < 0) {
-    const bool optional = work->operation == PT_LOOKUP || work->operation == PT_SCAN;
+    const bool optional = work->operation == PT_LOOKUP || work->operation == PT_SCAN || work->operation == PT_PROGRESS;
     work->error = optional && errno == ENOENT ? 0 : errno;
-    return;
+  } else {
+    const bool read_only = work->operation == PT_LOOKUP || work->operation == PT_PROGRESS ||
+      (work->operation == PT_SCAN && !work->expiration);
+    const int lock = read_only ? LOCK_SH : LOCK_EX;
+    work->error = flock(dir, lock) < 0 ? errno : pt_cache_at(work, dir);
+    close(dir);
   }
-  const int lock = work->operation == PT_LOOKUP || (work->operation == PT_SCAN && !work->expiration) ? LOCK_SH : LOCK_EX;
-  work->error = flock(dir, lock) < 0 ? errno : pt_cache_at(work, dir);
-  close(dir);
+
+  if (fill) pt_end_fill();
 }
 
 static Term pt_cache_pack(Env e, IoWork *w) {
@@ -524,8 +667,14 @@ static Term pt_cache_pack(Env e, IoWork *w) {
   Term result;
   if (work->av_error) {
     result = playtone_av_error(e, work->av_error, "cache");
-  } else if (work->error && work->error != ECANCELED) {
+  } else if (work->error) {
     result = io_fail(e, work->error, NULL);
+  } else if (work->operation == PT_PROGRESS) {
+    result = io_done(e, term_pak(CID(CacheFrames), work->frames));
+  } else if (work->fill_outcome == PT_CANCELLED) {
+    result = io_done(e, term_pak(CID(CacheCancelled), 0));
+  } else if (work->fill_outcome == PT_BUSY) {
+    result = io_done(e, term_pak(CID(CacheBusy), 0));
   } else {
     char *output = NULL;
     size_t length = 0;
@@ -542,7 +691,7 @@ static Term pt_cache_pack(Env e, IoWork *w) {
         output[length++] = '\n';
       }
     }
-    result = io_done(e, io_str(e, output ? output : "", length));
+    result = io_done(e, io_box(e, CID(CacheText), io_str(e, output ? output : "", length)));
     free(output);
   }
 
@@ -565,8 +714,8 @@ static Term pt_cache_run(Env e, Term *f, IoWork *w) {
 
   u32 kind = term_aux(f[2]);
   u32 arity = cid_arity(kind);
-  Term fields[4];
-  if (arity > 4) abort();
+  Term fields[5];
+  if (arity > 5) abort();
   if (term_tag(f[2]) == TAG_PAK) fields[0] = term_loc(f[2]);
   else spare_free(e, cls_fit(arity), ctr_take(e, f[2], arity, fields));
   switch (kind) {
@@ -583,12 +732,17 @@ static Term pt_cache_run(Env e, Term *f, IoWork *w) {
       work->operation = PT_SCAN;
       work->expiration = (u32)fields[0];
       break;
+    case CID(CacheProgress):
+      work->operation = PT_PROGRESS;
+      work->id = io_cstr(e, fields[0], &length);
+      break;
     case CID(DecodeCached):
       work->operation = PT_FILL;
       work->id = io_cstr(e, fields[0], &length);
       work->source = io_cstr(e, fields[1], &length);
       work->agent = io_cstr(e, fields[2], &length);
       work->cover_url = io_cstr(e, fields[3], &length);
+      work->text = io_cstr(e, fields[4], &length);
       break;
     default:
       abort();
@@ -600,9 +754,22 @@ static Term pt_cache_run(Env e, Term *f, IoWork *w) {
 #endif
 
 #ifdef CID(stop_fills)
-static Term pt_cache_stop_run(Env e, Term *f, IoWork *w) {
-  atomic_store(&playtone_cache_quitting, true);
+static void pt_cache_stop_call(IoWork *w) {
+  pthread_mutex_lock(&playtone_cache_gate);
+  while (playtone_cache_active) pthread_cond_wait(&playtone_cache_idle, &playtone_cache_gate);
+  pthread_mutex_unlock(&playtone_cache_gate);
+}
+
+static Term pt_cache_stop_pack(Env e, IoWork *w) {
   return term_pak(CID(Unit), 0);
+}
+
+static Term pt_cache_stop_run(Env e, Term *f, IoWork *w) {
+  pthread_mutex_lock(&playtone_cache_gate);
+  atomic_store(&playtone_cache_quitting, true);
+  const bool draining = playtone_cache_active != 0;
+  pthread_mutex_unlock(&playtone_cache_gate);
+  return draining ? io_work(w, pt_cache_stop_call, pt_cache_stop_pack) : term_pak(CID(Unit), 0);
 }
 #endif
 
@@ -610,6 +777,11 @@ static void __attribute__((constructor)) playtone_av_register(void) {
   // FFmpeg logs can include signed URLs. Errors use the code conversion above.
   av_log_set_level(AV_LOG_QUIET);
   io_eff(CID(open_av), playtone_av_open_run);
+#ifdef CID(new_open_signal)
+  io_eff(CID(new_open_signal), playtone_av_signal_new);
+  io_eff(CID(cancel_open), playtone_av_signal_cancel);
+  io_eff(CID(free_open_signal), playtone_av_signal_free);
+#endif
 #ifdef CID(cache_disk)
   io_eff(CID(cache_disk), pt_cache_run);
 #endif

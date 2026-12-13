@@ -1,7 +1,6 @@
 import Base
 import ./duration.bend as Duration
 import ./json.bend as Json
-import ./network_retry.bend as Retry
 import ./safe_text.bend as Text
 import ./ytmusic.bend as Music
 
@@ -838,10 +837,23 @@ def browse_catalog_grid(grid: Maybe<&2, List<&2, Json.Value>>, +body: Json.Value
 def browse_catalog(+body: Json.Value, +request: Request) -> Search:
   browse_catalog_grid(catalog_grid(body), body, request)
 
+def playlist_tab_rows(tabs: List<&2, Json.Value>, path: List<&2, String>) -> Maybe<&2, List<&2, Json.Value>>:
+  match tabs:
+    case first <> _:
+      playlist_sections(sections(first), path)
+    case Nil{}:
+      None{}
+
+def playlist_browse_rows(+body: Json.Value) -> Maybe<&2, List<&2, Json.Value>>:
+  +path : List<&2, String> = ["musicPlaylistShelfRenderer", "contents"]
+  +secondary = Json.items(Json.path(["contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"], body))
+  +tabs = Json.items(Json.path(["contents", "singleColumnBrowseResultsRenderer", "tabs"], body))
+  Maybe.or(&2, List<&2, Json.Value>, playlist_sections(secondary, path), playlist_tab_rows(tabs, path))
+
 def playlist_page_body(+id: String, +body: Json.Value, +request: Request) -> Search:
   Bool.pick(Search, String.starts_with(id, "MPREb_") || String.starts_with(id, "MPAD"),
     browse_catalog(body, request),
-    playlist_catalog(playlist_sections(Json.items(Json.path(["contents", "twoColumnBrowseResultsRenderer", "secondaryContents", "sectionListRenderer", "contents"], body)), ["musicPlaylistShelfRenderer", "contents"]), request))
+    playlist_catalog(playlist_browse_rows(body), request))
 
 def parsed(+request: Request, body: Json.Value) -> Search:
   match request:
@@ -959,22 +971,6 @@ def capture_limit(request: Request) -> U32:
     case _:
       1000000
 
-type CurlReply is Data:
-  Received{status: U32, body: String, error: String}
-  RunFailed{code: U32, cause: String}
-
-def curl_reply(result: Result<&1, &1, U32 & String, U32 & (String & String)>) -> CurlReply:
-  match result:
-    case Done{(status, (body, error))}:
-      Received{status, body, error}
-    case Fail{(code, cause)}:
-      RunFailed{code, cause}
-
-def curl(family: AddressFamily, +request: Request, version: String) -> IO(CurlReply):
-  do IO<CurlReply>:
-    result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("curl", search_args(family, request), request_body(request, version), capture_limit(request), 11000)
-    return curl_reply(result)
-
 def transport_retry(status: U32, +error: String) -> Bool:
   match status:
     case 5:
@@ -1007,44 +1003,6 @@ def retry_ipv4(family: AddressFamily, status: U32, error: String) -> Bool:
     case Ipv4{}:
       False{}
 
-def http_status(marker: Maybe<&2, String>) -> U32:
-  match marker:
-    case Some{+line}:
-      Bool.pick(U32, String.starts_with(line, "playtone-http:"), Maybe.default(&2, U32, U32.read(String.drop(line, 14n)), 0), 0)
-    case None{}:
-      0
-
-def request_retry(result: CurlReply) -> Bool:
-  match result:
-    case Received{22, _, error}:
-      Retry.http_retry(http_status(List.last(&2, String, String.lines(String.trim_end(error)))))
-    case Received{status, _, error}:
-      transport_retry(status, error)
-    case RunFailed{110, _}:
-      True{}
-    case _:
-      False{}
-
-def curl_error(request: Request, status: U32, err: String) -> String:
-  "YouTube Music " ++ endpoint(request) ++ " failed (curl exit " ++ U32.show(status) ++ "): " ++ Music.first_line(String.lines(String.trim(err)))
-
-def capture_failure(code: U32, cause: String, +request: Request) -> Search:
-  match code:
-    case 27:
-      # On Linux, Process.run returns EFBIG when combined output exceeds its limit.
-      SearchFailed{"YouTube Music " ++ endpoint(request) ++ " response exceeded the " ++ U32.show(capture_limit(request)) ++ "-byte limit."}
-    case _:
-      SearchFailed{"Could not run curl: " ++ cause}
-
-def reply(result: CurlReply, +request: Request) -> Search:
-  match result:
-    case Received{0, out, _}:
-      parse(request, out)
-    case Received{status, _, err}:
-      SearchFailed{curl_error(request, status, err)}
-    case RunFailed{code, cause}:
-      capture_failure(code, cause, request)
-
 def mark_ipv4(result: Search) -> Search:
   match result:
     case Rows{items}:
@@ -1072,42 +1030,6 @@ def retried(result: Search, primary: String) -> Search:
     case successful:
       mark_ipv4(successful)
 
-def switched(result: CurlReply, family: AddressFamily) -> Bool:
-  match result family:
-    case Received{status, _, error} _:
-      retry_ipv4(family, status, error)
-    case RunFailed{110, _} Ipv6{}:
-      True{}
-    case _ _:
-      False{}
-
-def primary_error(result: Search, fallback: Bool, previous: Maybe<&2, String>) -> Maybe<&2, String>:
-  match result fallback:
-    case SearchFailed{cause} True{}:
-      Some{cause}
-    case _ _:
-      previous
-
-def report_attempt(primary: Maybe<&2, String>, result: Search) -> Search:
-  match primary:
-    case Some{cause}:
-      retried(result, cause)
-    case None{}:
-      result
-
-def attempts(remaining: Nat, retry: Bool, +result: CurlReply, +pause: U32, +request: Request, +family: AddressFamily, +version: String, +primary: Maybe<&2, String>) -> IO(Search):
-  match remaining retry:
-    case 1n+left True{}:
-      do IO<Search>:
-        +fallback : Bool = switched(result, family)
-        +address : AddressFamily = Bool.pick(AddressFamily, fallback, Ipv4{}, family)
-        prior : Maybe<&2, String> = primary_error(reply(result, request), fallback, primary)
-        IO.sleep(pause)
-        +next : CurlReply <- curl(address, request, version)
-        attempts(left, request_retry(next), next, (pause + Retry.delay_step() : U32), request, address, version, prior)
-    case _ _:
-      IO.pure(Search, report_attempt(primary, reply(result, request)))
-
 def needs_ipv4_retry(family: AddressFamily, result: Search) -> Bool:
   match family result:
     case Ipv6{} Rows{Nil{}}:
@@ -1116,34 +1038,6 @@ def needs_ipv4_retry(family: AddressFamily, result: Search) -> Bool:
       Bool.not(String.eq(notice, "Retried over IPv4."))
     case _ _:
       False{}
-
-def retry_empty_ipv4(+request: Request, +version: String) -> IO(Search):
-  do IO<Search>:
-    +next : CurlReply <- curl(Ipv4{}, request, version)
-    fallback : Search <- attempts(Retry.count(), request_retry(next), next, Retry.delay_step(), request, Ipv4{}, version, Some{"IPv6 returned an empty catalog response."})
-    return retried(fallback, "IPv6 returned an empty catalog response.")
-
-def retry_empty_response(family: AddressFamily, +request: Request, +version: String, result: Search) -> IO(Search):
-  match family result:
-    case Ipv6{} Rows{Nil{}}:
-      retry_empty_ipv4(request, version)
-    case Ipv6{} PlaylistRows{Nil{}, next, "Retried over IPv4.", sources, blocked}:
-      IO.pure(Search, PlaylistRows{[], next, "Retried over IPv4.", sources, blocked})
-    case Ipv6{} PlaylistRows{Nil{}, _, _, _, _}:
-      retry_empty_ipv4(request, version)
-    case _ unchanged:
-      IO.pure(Search, unchanged)
-
-def fetch(+request: Request, +family: AddressFamily, +version: String) -> IO(Search):
-  do IO<Search>:
-    +result : CurlReply <- curl(family, request, version)
-    answer : Search <- attempts(Retry.count(), request_retry(result), result, Retry.delay_step(), request, family, version, None{})
-    retry_empty_response(family, request, version, answer)
-
-def fetch_single_release(+request: Request, +family: AddressFamily, +version: String) -> IO(Search):
-  do IO<Search>:
-    +result : CurlReply <- curl(family, request, version)
-    attempts(2n, request_retry(result), result, Retry.delay_step(), request, family, version, None{})
 
 def query_limit() -> Nat:
   200n
@@ -1169,35 +1063,6 @@ def valid_request(request: Request) -> Bool:
     case _:
       True{}
 
-def client_version() -> IO(Result<&1, &1, U32 & String, U32 & (String & String)>):
-  Process.run("date", ["-u", "+1.%Y%m%d.01.00"], "", 512, 500)
-
-def probe_with_version(clock: Result<&1, &1, U32 & String, U32 & (String & String)>) -> IO(AddressFamily):
-  match clock:
-    case Done{(0, (version, _))}:
-      do IO<AddressFamily>:
-        result : Result<&1, &1, U32 & String, U32 & (String & String)> <- Process.run("curl", probe_args(), request_body(SearchSongs{"music"}, String.trim(version)), 1000000, 2500)
-        return probe_family(result)
-    case _:
-      IO.pure(AddressFamily, Ipv4{})
-
-def probe_ipv6() -> IO(AddressFamily):
-  do IO<AddressFamily>:
-    clock : Result<&1, &1, U32 & String, U32 & (String & String)> <- client_version()
-    probe_with_version(clock)
-
-def bad_version() -> Search:
-  SearchFailed{"Could not read the date for the YouTube Music client version."}
-
-def single_request(found: Maybe<&2, Request>, +family: AddressFamily, +version: String) -> IO(Maybe<&2, Chan(Search)>):
-  match found:
-    case Some{request}:
-      do IO<Maybe<&2, Chan(Search)>>:
-        job : Chan(Search) <- IO.fork(Search, fetch_single_release(request, family, version))
-        return Some{job}
-    case None{}:
-      IO.pure(Maybe<&2, Chan(Search)>, None{})
-
 def release_request_if(valid: Bool, +id: String, +params: String) -> Maybe<&2, Request>:
   Bool.pick(Maybe<&2, Request>, valid, Some{BrowsePlaylist{PlaylistId{String.drop(id, 2n)}, params}}, None{})
 
@@ -1209,16 +1074,6 @@ def single_requests(items: List<&2, Entry>) -> List<&2, Maybe<&2, Request>>:
       release_request_if(String.starts_with(id, "S:") && valid_catalog_id(String.drop(id, 2n)) && valid_catalog_params(params), id, params) <> single_requests(rest)
     case _ <> rest:
       None{} <> single_requests(rest)
-
-def single_jobs(requests: List<&2, Maybe<&2, Request>>, +family: AddressFamily, +version: String) -> IO(List<&2, Maybe<&2, Chan(Search)>>):
-  match requests:
-    case Nil{}:
-      IO.pure(List<&2, Maybe<&2, Chan(Search)>>, [])
-    case request <> rest:
-      do IO<List<&2, Maybe<&2, Chan(Search)>>>:
-        job : Maybe<&2, Chan(Search)> <- single_request(request, family, version)
-        tail : List<&2, Maybe<&2, Chan(Search)>> <- single_jobs(rest, family, version)
-        return job <> tail
 
 def only_songs(items: List<&2, Entry>) -> List<&2, Entry>:
   match items:
@@ -1273,63 +1128,6 @@ def preserve_non_single(single: Bool, +entry: Entry, +remaining: List<&2, Entry>
     case False{}:
       entry <> remaining
 
-def resolve_single_jobs(items: List<&2, Entry>, jobs: List<&2, Maybe<&2, Chan(Search)>>, +artist: String) -> IO(List<&2, Entry>):
-  match items jobs:
-    case Nil{} Nil{}:
-      IO.pure(List<&2, Entry>, [])
-    case +entry <> rest Some{job} <> tail:
-      do IO<List<&2, Entry>>:
-        result : Search <- IO.join(Search, job)
-        remaining : List<&2, Entry> <- resolve_single_jobs(rest, tail, artist)
-        return List.append(&2, Entry, single_result(result, artist), remaining)
-    case +entry <> rest None{} <> tail:
-      do IO<List<&2, Entry>>:
-        remaining : List<&2, Entry> <- resolve_single_jobs(rest, tail, artist)
-        return preserve_non_single(single_release(entry), entry, remaining)
-    case _ _:
-      IO.pure(List<&2, Entry>, [])
-
-def expand_artist_singles(result: Search, family: AddressFamily, version: String) -> IO(Search):
-  match result:
-    case Rows{+items}:
-      do IO<Search>:
-        jobs : List<&2, Maybe<&2, Chan(Search)>> <- single_jobs(single_requests(items), family, version)
-        expanded : List<&2, Entry> <- resolve_single_jobs(items, jobs, artist_profile_name(items))
-        return Rows{expanded}
-    case RowsOverIpv4{+items}:
-      do IO<Search>:
-        jobs : List<&2, Maybe<&2, Chan(Search)>> <- single_jobs(single_requests(items), family, version)
-        expanded : List<&2, Entry> <- resolve_single_jobs(items, jobs, artist_profile_name(items))
-        return RowsOverIpv4{expanded}
-    case other:
-      IO.pure(Search, other)
-
-def load_versioned(request: Request, +family: AddressFamily, +version: String) -> IO(Search):
-  match request:
-    case BrowseArtist{_}:
-      do IO<Search>:
-        result : Search <- fetch(request, family, version)
-        expanded : Search <- expand_artist_singles(result, family, version)
-        return expanded
-    case _:
-      fetch(request, family, version)
-
-def with_version(clock: Result<&1, &1, U32 & String, U32 & (String & String)>, request: Request, family: AddressFamily) -> IO(Search):
-  match clock:
-    case Done{(0, (version, _))}:
-      load_versioned(request, family, String.trim(version))
-    case _:
-      IO.pure(Search, bad_version())
-
-def load_if(valid: Bool, request: Request, family: AddressFamily) -> IO(Search):
-  match valid:
-    case True{}:
-      do IO<Search>:
-        clock : Result<&1, &1, U32 & String, U32 & (String & String)> <- client_version()
-        with_version(clock, request, family)
-    case False{}:
-      IO.pure(Search, invalid_query())
-
 def album_cover_url(+url: String) -> Bool:
   artwork_url(url) && Bool.not(String.starts_with(url, "https://i.ytimg.com/"))
 
@@ -1376,28 +1174,3 @@ def combine(first: Search, second: Search) -> Search:
       RowsOverIpv4{List.append(&2, Entry, a, b)}
     case _ _:
       SearchFailed{"Unexpected playlist response to search."}
-
-def parallel_search(+query: String, +family: AddressFamily, +version: String) -> IO(Search):
-  do IO<Search>:
-    artist_job : Chan(Search) <- IO.fork(Search, fetch(SearchArtists{query}, family, version))
-    playlist_job : Chan(Search) <- IO.fork(Search, fetch(SearchPlaylists{query}, family, version))
-    songs : Search <- fetch(SearchSongs{query}, family, version)
-    artists : Search <- IO.join(Search, artist_job)
-    playlists : Search <- IO.join(Search, playlist_job)
-    return combine(category(artists, "Artists"), combine(category(songs, "Songs"), category(playlists, "Playlists")))
-
-def full_with_version(clock: Result<&1, &1, U32 & String, U32 & (String & String)>, query: String, family: AddressFamily) -> IO(Search):
-  match clock:
-    case Done{(0, (version, _))}:
-      parallel_search(query, family, String.trim(version))
-    case _:
-      IO.pure(Search, bad_version())
-
-def full_if(valid: Bool, query: String, family: AddressFamily) -> IO(Search):
-  match valid:
-    case True{}:
-      do IO<Search>:
-        clock : Result<&1, &1, U32 & String, U32 & (String & String)> <- client_version()
-        full_with_version(clock, query, family)
-    case False{}:
-      IO.pure(Search, invalid_query())

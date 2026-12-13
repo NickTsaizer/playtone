@@ -1,6 +1,6 @@
 # План: Shuffle, Smart Shuffle и Radio
 
-**Статус:** реализация в процессе. Обычный Shuffle работает в UI. Добавлены базовый `TrackGroup` и Track Radio transport/parser с continuation. Track Radio ещё не подключён к playback queue; Smart Shuffle, Group Radio и Artist Radio не реализованы.
+**Статус:** исторический план, реализация завершена. Единый Shuffle/Smart Shuffle, потоковый Group Radio с сэмплером и арт-дашбордом реализованы по `docs/smart-shuffle-plan.md`; Track Radio и Artist Radio подключены к playback queue. Чеклисты этапов ниже не отражают финальное состояние — актуальное поведение описывают `README.md`, `docs/design.md`, `docs/v1.md` и `architecture.md`.
 
 ## Цель
 

@@ -1,16 +1,12 @@
 import Base
-import ./audio.bend as Sink
 import ./catalog.bend as Catalog
-import ./catalog_io.bend as CatalogIO
-import ./decoder.bend as Decoder
+import ./composition/audio.bend as AudioComposition
+import ./composition/catalog.bend as CatalogComposition
 import ./errors.bend as Errors
-import ./music_player.bend as MusicPlayer
-import ./played_cache.bend as Cache
 import ./playback.bend as Playback
 import ./safe_text.bend as Text
 import ./terminal.bend as Terminal
 import ./terminal_io.bend as TerminalIO
-import ./tone.bend as Tone
 import ./tty_probe.bend as Probe
 import ./tui.bend as Tui
 import ./ytmusic.bend as Music
@@ -154,24 +150,6 @@ def input_loop(fuel: Nat, input: Maybe<File>, lines: List<&2, String>, +bus: Cha
         input : Maybe<File> <- input_line(file, prefix, rest, bus)
         input_loop(next, input, rest, bus)
 
-def open_tone(result: Result<&1, &1, U32 & String, Audio>, +generation: Nat, cancel: Chan(Unit), +bus: Chan(Inbox)) -> IO(Unit):
-  match result:
-    case Fail{(_, +cause)}:
-      do IO<Unit>:
-        Errors.write_error_log("test tone", cause)
-        publish(bus, AudioReport{generation, "test tone", Playback.Fault{cause}})
-    case Done{audio}:
-      do IO<Unit>:
-        publish(bus, AudioReport{generation, "test tone", Playback.Loaded{}})
-        +report : Playback.Report <- Tone.play(audio, cancel)
-        Errors.playback_fault("test tone", report)
-        publish(bus, AudioReport{generation, "test tone", report})
-
-def run_tone(generation: Nat, cancel: Chan(Unit), bus: Chan(Inbox)) -> IO(Unit):
-  do IO<Unit>:
-    result : Result<&1, &1, U32 & String, Audio> <- Audio.open(Sink.rate())
-    open_tone(result, generation, cancel, bus)
-
 def source_title(source: Source) -> String:
   match source:
     case TestTone{}:
@@ -184,14 +162,11 @@ def source_title(source: Source) -> String:
 def stream(source: Source, cancel: Chan(Unit), reports: Chan(Playback.Report)) -> IO(Playback.Report):
   match source:
     case MusicTrack{id}:
-      MusicPlayer.play_id(id, Playback.Port{cancel, None{}, reports})
+      AudioComposition.play_id(id, Playback.Port{cancel, None{}, reports})
     case LocalFile{path}:
-      do IO<Playback.Report>:
-        +report : Playback.Report <- Decoder.play(Decoder.Local{path, 0}, Playback.Settings{False{}, 100}, Playback.Port{cancel, None{}, reports})
-        Errors.playback_fault("local audio", report)
-        return report
+      AudioComposition.play_file(path, Playback.Port{cancel, None{}, reports})
     case TestTone{}:
-      IO.pure(Playback.Report, Playback.Fault{"Test tone has no media decoder."})
+      AudioComposition.play_tone(cancel, reports)
 
 def stream_reports(source: Source, cancel: Chan(Unit), +reports: Chan(Playback.Report)) -> IO(Unit):
   do IO<Unit>:
@@ -210,7 +185,11 @@ def forward(fuel: Nat, report: Maybe<Playback.Report>, +reports: Chan(Playback.R
       do IO<Unit>:
         item : Maybe<Playback.Report> <- Chan.recv(Playback.Report, reports)
         forward(next, item, reports, generation, title, bus)
-    case 1n+next Some{Playback.Progress{_}}:
+    case 1n+next Some{Playback.Progress{_, _}}:
+      do IO<Unit>:
+        item : Maybe<Playback.Report> <- Chan.recv(Playback.Report, reports)
+        forward(next, item, reports, generation, title, bus)
+    case 1n+next Some{Playback.FillProgress{_}}:
       do IO<Unit>:
         item : Maybe<Playback.Report> <- Chan.recv(Playback.Report, reports)
         forward(next, item, reports, generation, title, bus)
@@ -225,15 +204,11 @@ def forward(fuel: Nat, report: Maybe<Playback.Report>, +reports: Chan(Playback.R
       IO.pure(Unit, Unit{})
 
 def run_source(+source: Source, generation: Nat, cancel: Chan(Unit), bus: Chan(Inbox)) -> IO(Unit):
-  match source:
-    case TestTone{}:
-      run_tone(generation, cancel, bus)
-    case media:
-      do IO<Unit>:
-        +reports : Chan(Playback.Report) <- Chan.new(Playback.Report, 2)
-        IO.spawn(Unit, stream_reports(media, cancel, reports))
-        first : Maybe<Playback.Report> <- Chan.recv(Playback.Report, reports)
-        forward(30000n, first, reports, generation, source_title(media), bus)
+  do IO<Unit>:
+    +reports : Chan(Playback.Report) <- Chan.new(Playback.Report, 2)
+    IO.spawn(Unit, stream_reports(source, cancel, reports))
+    first : Maybe<Playback.Report> <- Chan.recv(Playback.Report, reports)
+    forward(30000n, first, reports, generation, source_title(source), bus)
 
 def close_cancel(cancel: Maybe<&2, Chan(Unit)>) -> IO(Unit):
   match cancel:
@@ -245,6 +220,7 @@ def close_cancel(cancel: Maybe<&2, Chan(Unit)>) -> IO(Unit):
 def close_session(output: File, cancel: Maybe<&2, Chan(Unit)>, bus: Chan(Inbox)) -> IO(Unit):
   do IO<Unit>:
     close_cancel(cancel)
+    AudioComposition.shutdown_cache()
     Chan.close(Inbox, bus)
     File.close(output)
 
@@ -384,7 +360,7 @@ def search_lines(result: Catalog.Search) -> String:
 
 def run_search(query: String, generation: Nat, family: Catalog.AddressFamily, bus: Chan(Inbox)) -> IO(Unit):
   do IO<Unit>:
-    result : Catalog.Search <- CatalogIO.search(query, family)
+    result : Catalog.Search <- CatalogComposition.search(query, family)
     publish(bus, SearchReport{generation, result})
 
 def present_search(result: Maybe<&2, Catalog.Search>, lookup: Catalog.Lookup, received: Nat, state: Playback.State, output: File, cancel: Maybe<&2, Chan(Unit)>) -> IO(Loop):
@@ -463,7 +439,7 @@ def startup_family(once: Bool) -> IO(Catalog.AddressFamily):
     case True{}:
       IO.pure(Catalog.AddressFamily, Catalog.Ipv4{})
     case False{}:
-      Catalog.probe_ipv6()
+      CatalogComposition.probe_ipv6()
 
 def run(+source: Maybe<&2, Source>, mode: Terminal.Mode) -> IO(Unit):
   do IO<Unit>:
@@ -513,8 +489,8 @@ def print_search(result: Catalog.Search) -> IO(Unit):
 
 def search_once(query: String) -> IO(Unit):
   do IO<Unit>:
-    family : Catalog.AddressFamily <- Catalog.probe_ipv6()
-    result : Catalog.Search <- CatalogIO.search(String.trim(query), family)
+    family : Catalog.AddressFamily <- CatalogComposition.probe_ipv6()
+    result : Catalog.Search <- CatalogComposition.search(String.trim(query), family)
     print_search(result)
 
 def with_argument(id: Bool, file: Bool, search: Bool, value: String) -> IO(Unit):
@@ -542,6 +518,5 @@ def options(args: List<String>) -> IO(Unit):
 def main() -> IO(Unit):
   do IO<Unit>:
     args : List<String> <- IO.args()
-    Cache.prepare()
+    AudioComposition.prepare_cache()
     options(args)
-    Decoder.stop_fills()

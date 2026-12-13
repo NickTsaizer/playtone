@@ -1,7 +1,7 @@
 import Base
 import ../src/drift_import.bend as Drift
 import ../src/library.bend as Library
-import ../src/library_store.bend as Store
+import ../src/infrastructure/library_repository.bend as Store
 import ../src/ytmusic.bend as Music
 
 def expect(ok: Bool, label: String) -> IO(Unit):

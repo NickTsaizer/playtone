@@ -31,15 +31,12 @@ def verify_novel() -> IO(Unit):
     +remembered : List<&2, Music.TrackId> = RadioQueue.remember(fresh, seen)
     expect(Nat.is_eq(List.length(&2, Music.TrackId, remembered), 3n), "Radio did not remember newly accepted tracks.")
 
-def queue_current(queue: Queue.Queue) -> Maybe<&2, Music.Track>:
-  Queue.queue_current(queue)
-
-def current_id(queue: Queue.Queue) -> String:
-  match queue:
-    case Queue.Queue{Queue.QueueEntry{Music.Track{Music.TrackId{id}, _, _, _, _, _}, _, _} <> _, _}:
-      id
+def keeps_current(key: Maybe<&2, Queue.TrackKey>) -> Bool:
+  match key:
+    case Some{Queue.TrackKey{7, 0}}:
+      True{}
     case _:
-      ""
+      False{}
 
 def verify_queue_shape(queue: Queue.Queue) -> IO(Unit):
   match queue:
@@ -52,16 +49,11 @@ def verify_extended(+queue: Queue.Queue) -> IO(Unit):
   do IO<Unit>:
     verify_queue_shape(queue)
     expect(Nat.is_eq(RadioQueue.waiting(queue), 3n), "Radio refill calculated the remaining queue incorrectly.")
-    expect(String.eq(current_id(queue), "AAAAAAAAAAA"), "Radio refill changed the currently selected track.")
+    expect(keeps_current(Queue.current_key(queue)), "Radio refill changed the currently selected track.")
 
 def verify_append() -> IO(Unit):
-  +first : Music.Track = track("AAAAAAAAAAA")
-  +second : Music.Track = track("BBBBBBBBBBB")
-  +third : Music.Track = track("CCCCCCCCCCC")
-  +fourth : Music.Track = track("DDDDDDDDDDD")
-  +queue : Queue.Queue = Queue.Queue{
-    [Queue.QueueEntry{first, 0, False{}}, Queue.QueueEntry{second, 1, False{}}], 0n}
-  verify_extended(RadioQueue.append(queue, [third, fourth]))
+  queue : Queue.Queue = Queue.create(7, 2n, 0n)
+  verify_extended(RadioQueue.append(RadioQueue.trimmed(queue), 9, 2n))
 
 def main() -> IO(Unit):
   do IO<Unit>:

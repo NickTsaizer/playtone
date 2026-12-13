@@ -72,9 +72,15 @@ def resolve_attempts(remaining: Nat, attempt: Attempt, +id: Music.TrackId, +dead
     case _ Attempt{_, result}:
       IO.pure(Resolution(), result)
 
+# Audio lookup budget per song: the first attempt plus two retries (three
+# tries total), shared by playback start and prefetch verification. Catalog
+# requests keep Retry.count() retries.
+def song_retries() -> Nat:
+  2n
+
 def resolve(+id: Music.TrackId, +cancel: Chan(Unit)) -> IO(Resolution()):
   do IO<Resolution()>:
     now : Nat <- IO.now()
     wait : Poll<&1, &1, Maybe<&1, Unit>, Unit> <- Chan.try_recv(Unit, cancel, 0)
     first : Attempt <- resolve_before(wait, 20000, id, Fail{"Audio lookup cancelled."})
-    resolve_attempts(Retry.count(), first, id, Nat.add(now, 55000n), cancel, Retry.delay_step())
+    resolve_attempts(song_retries(), first, id, Nat.add(now, 55000n), cancel, Retry.delay_step())

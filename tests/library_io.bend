@@ -1,6 +1,8 @@
 import Base
+import ../src/application/library_ports.bend as Ports
+import ../src/infrastructure/library_repository.bend as Store
+import ../src/infrastructure/storage_io.bend as Storage
 import ../src/library.bend as Library
-import ../src/library_store.bend as Store
 import ../src/ytmusic.bend as Music
 
 def require_command(result: Result<&2, &2, String, String>) -> IO(Unit):
@@ -10,20 +12,20 @@ def require_command(result: Result<&2, &2, String, String>) -> IO(Unit):
     case Fail{error}:
       IO.die(Unit, 1, error)
 
-def verify_saved(result: Store.Commit) -> IO(Unit):
+def verify_saved(result: Ports.Commit) -> IO(Unit):
   match result:
-    case Store.Saved{_, ""}:
+    case Ports.Saved{_, ""}:
       IO.pure(Unit, Unit{})
-    case Store.Saved{_, warning}:
+    case Ports.Saved{_, warning}:
       IO.die(Unit, 1, warning)
-    case Store.SaveFailed{cause}:
+    case Ports.SaveFailed{cause}:
       IO.die(Unit, 1, cause)
 
-def expect_failed(result: Store.Commit) -> IO(Unit):
+def expect_failed(result: Ports.Commit) -> IO(Unit):
   match result:
-    case Store.SaveFailed{_}:
+    case Ports.SaveFailed{_}:
       IO.pure(Unit, Unit{})
-    case Store.Saved{_, _}:
+    case Ports.Saved{_, _}:
       IO.die(Unit, 1, "A failed library mutation claimed to save.")
 
 def verify_reload(result: Result<&2, &2, String, Library.Library>) -> IO(Unit):
@@ -68,39 +70,39 @@ def verify_file(path: String, contents: String) -> IO(Unit):
 def suite(+scratch: String) -> IO(Unit):
   do IO<Unit>:
     +normal : String = scratch ++ "/normal"
-    saved : Store.Commit <- Store.update(normal, Library.CreatePlaylist{"Mixtape"})
+    saved : Ports.Commit <- Store.update(normal, Library.CreatePlaylist{"Mixtape"})
     verify_saved(saved)
     reloaded : Result<&2, &2, String, Library.Library> <- Store.load(normal)
     verify_reload(reloaded)
 
     +lock : String = normal ++ "/.library-lock"
-    made : Result<&2, &2, String, String> <- Store.command("/usr/bin/mkdir", ["--", lock])
+    made : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mkdir", ["--", lock])
     require_command(made)
-    rejected : Store.Commit <- Store.update(normal, Library.RenamePlaylist{1, "Changed"})
+    rejected : Ports.Commit <- Store.update(normal, Library.RenamePlaylist{1, "Changed"})
     expect_failed(rejected)
     previous : Result<&2, &2, String, Library.Library> <- Store.load(normal)
     verify_reload(previous)
-    removed : Result<&2, &2, String, String> <- Store.command("/usr/bin/rmdir", ["--", lock])
+    removed : Result<&2, &2, String, String> <- Storage.command("/usr/bin/rmdir", ["--", lock])
     require_command(removed)
 
     +invalid : Music.Track = Music.Track{Music.TrackId{"bad-id"}, "Broken", "", None{}, None{}, None{}}
-    rejected_import : Store.Commit <- Store.update(normal, Library.ImportPlaylists{[Library.ImportedPlaylist{"Must not persist", []}, Library.ImportedFavorites{[invalid]}]})
+    rejected_import : Ports.Commit <- Store.update(normal, Library.ImportPlaylists{[Library.ImportedPlaylist{"Must not persist", []}, Library.ImportedFavorites{[invalid]}]})
     expect_failed(rejected_import)
     verify_file(Store.file_name(normal), Store.encode(Library.Library{2, [], [], [Library.Playlist{1, "Mixtape", []}]}))
     after_import : Result<&2, &2, String, Library.Library> <- Store.load(normal)
     verify_reload(after_import)
 
     +corrupt : String = scratch ++ "/corrupt"
-    made_corrupt : Result<&2, &2, String, String> <- Store.command("/usr/bin/mkdir", ["--", corrupt])
+    made_corrupt : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mkdir", ["--", corrupt])
     require_command(made_corrupt)
     write_file(Store.file_name(corrupt), "keep this bad file\n")
-    rejected_corrupt : Store.Commit <- Store.update(corrupt, Library.CreatePlaylist{"Should not write"})
+    rejected_corrupt : Ports.Commit <- Store.update(corrupt, Library.CreatePlaylist{"Should not write"})
     expect_failed(rejected_corrupt)
     verify_file(Store.file_name(corrupt), "keep this bad file\n")
 
     +wrong_type : String = scratch ++ "/directory-target"
     +target : String = Store.file_name(wrong_type)
-    made_target : Result<&2, &2, String, String> <- Store.command("/usr/bin/mkdir", ["-p", "--", target])
+    made_target : Result<&2, &2, String, String> <- Storage.command("/usr/bin/mkdir", ["-p", "--", target])
     require_command(made_target)
     write_file(target ++ "/sentinel", "preserve\n")
     failed_rename : Result<&2, &2, String, Unit> <- Store.persist(wrong_type, Library.empty())

@@ -1,7 +1,7 @@
 import Base
 import ../catalog.bend as Catalog
 import ../history.bend as History
-import ../track_group.bend as Groups
+import ./catalog_ports.bend as Ports
 import ../radio_queue.bend as RadioQueue
 import ../radio_service.bend as RadioService
 import ../ytmusic.bend as Music
@@ -48,12 +48,6 @@ def store_state(found: Maybe<&2, State>) -> IO(Maybe<&2, Handle>):
     case None{}:
       IO.pure(Maybe<&2, Handle>, None{})
 
-def fetch_recommendation(mode: Nat, +group: Groups.TrackGroup, artist_id: String, title: String, +address: Catalog.AddressFamily) -> IO(Catalog.Search):
-  RadioService.fetch_recommendation(mode, group, artist_id, title, address)
-
-def fetch_continuation(sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, address: Catalog.AddressFamily) -> IO(Catalog.Search):
-  RadioService.fetch_radio_continuation(sources, blocked, address)
-
 def search_family(found: Maybe<&2, Catalog.AddressFamily>) -> IO(Catalog.AddressFamily):
   match found:
     case Some{family}:
@@ -61,9 +55,9 @@ def search_family(found: Maybe<&2, Catalog.AddressFamily>) -> IO(Catalog.Address
     case None{}:
       IO.pure(Catalog.AddressFamily, Catalog.Ipv4{})
 
-def refill_job(sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, address: Catalog.AddressFamily, replies: Chan(Reply)) -> IO(Unit):
+def refill_job(~fetch: Ports.Fetch(), sources: List<&2, Catalog.RadioSource>, blocked: List<&2, Music.TrackId>, address: Catalog.AddressFamily, replies: Chan(Reply)) -> IO(Unit):
   do IO<Unit>:
-    result : Catalog.Search <- fetch_continuation(sources, blocked, address)
+    result : Catalog.Search <- RadioService.fetch_radio_continuation(~fetch, sources, blocked, address)
     Result<&1, &1, Reply, Unit> <- Chan.send(Reply, replies, Reply{result})
     return Unit{}
 
@@ -72,13 +66,13 @@ def has_next(state: State) -> Bool:
     case State{sources, _, _, _, _, _, _}:
       History.radio_has_next(sources)
 
-def refill(ready: Bool, state: State) -> IO(State):
+def refill(~fetch: Ports.Fetch(), ready: Bool, state: State) -> IO(State):
   match ready state:
     case True{} State{+sources, +blocked, +seen, +family, None{}, False{}, +notice}:
       do IO<State>:
         +address : Catalog.AddressFamily <- search_family(family)
         +replies : Chan(Reply) <- Chan.new(Reply, 1)
-        IO.spawn(Unit, refill_job(sources, blocked, address, replies))
+        IO.spawn(Unit, refill_job(~fetch, sources, blocked, address, replies))
         return State{sources, blocked, seen, Some{address}, Some{replies}, False{}, notice}
     case _ State{sources, blocked, seen, family, reply, failed, notice}:
       IO.pure(State, State{sources, blocked, seen, family, reply, failed, notice})
@@ -110,26 +104,26 @@ def poll_state(state: State) -> IO(State & Update):
     case _:
       IO.pure(State & Update, (state, NoUpdate{}))
 
-def store_polled(pair: State & Update, bus: Chan(State), handle: Handle, waiting: Nat) -> IO(Handle & Update):
+def store_polled(~fetch: Ports.Fetch(), pair: State & Update, bus: Chan(State), handle: Handle, waiting: Nat) -> IO(Handle & Update):
   match pair:
     case (+updated, event):
       do IO<Handle & Update>:
-        next : State <- refill(Nat.is_le(waiting, 6n) && has_next(updated), updated)
+        next : State <- refill(~fetch, Nat.is_le(waiting, 6n) && has_next(updated), updated)
         Result<&1, &1, State, Unit> <- Chan.send(State, bus, next)
         return (handle, event)
 
-def receive_state(found: Maybe<State>, bus: Chan(State), handle: Handle, waiting: Nat) -> IO(Handle & Update):
+def receive_state(~fetch: Ports.Fetch(), found: Maybe<State>, bus: Chan(State), handle: Handle, waiting: Nat) -> IO(Handle & Update):
   match found:
     case Some{state}:
       do IO<Handle & Update>:
         pair : State & Update <- poll_state(state)
-        store_polled(pair, bus, handle, waiting)
+        store_polled(~fetch, pair, bus, handle, waiting)
     case None{}:
       IO.pure(Handle & Update, (handle, NoUpdate{}))
 
-def poll(handle: Handle, waiting: Nat) -> IO(Handle & Update):
+def poll(~fetch: Ports.Fetch(), handle: Handle, waiting: Nat) -> IO(Handle & Update):
   match handle:
     case Handle{+bus}:
       do IO<Handle & Update>:
         found : Maybe<State> <- Chan.recv(State, bus)
-        receive_state(found, bus, handle, waiting)
+        receive_state(~fetch, found, bus, handle, waiting)

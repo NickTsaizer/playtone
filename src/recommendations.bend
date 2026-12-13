@@ -87,15 +87,8 @@ def interleave(+sources: List<&2, List<&2, Music.Track>>) -> List<&2, Music.Trac
 def radio_candidates(group: Groups.TrackGroup, source_pages: List<&2, List<&2, Music.Track>>) -> List<&2, Music.Track>:
   unique(without_group(interleave(source_pages), group))
 
-def queue_tracks(items: List<&2, Queue.QueueEntry>) -> List<&2, Music.Track>:
-  match items:
-    case Nil{}:
-      []
-    case Queue.QueueEntry{track, _, _} <> rest:
-      track <> queue_tracks(rest)
-
 def shuffled_tracks(items: List<&2, Music.Track>, seed: U32) -> List<&2, Music.Track>:
-  queue_tracks(Queue.shuffled_entries(Queue.queue_entries(unique(items), 0), seed))
+  Queue.shuffled_values(~Music.Track, unique(items), seed)
 
 def tag_smart_shuffle(+original: List<&2, Music.Track>, items: List<&2, Music.Track>) -> List<&2, +Sigma<Music.Track, _ => Bool>>:
   match items:
@@ -137,3 +130,51 @@ def original_count(items: List<&2, +Sigma<Music.Track, _ => Bool>>) -> Nat:
       1n+original_count(rest)
     case _ <> rest:
       original_count(rest)
+
+type CloudWord is Data:
+  CloudWord{name: String, weight: Nat}
+
+def head_eq(+words: List<&2, CloudWord>, +name: String) -> Bool:
+  match words:
+    case Nil{}:
+      False{}
+    case CloudWord{+word, _} <> _:
+      String.eq(word, name)
+
+def cloud_add.go(+words: List<&2, CloudWord>, +name: String, +same: Bool) -> List<&2, CloudWord>:
+  match words:
+    case Nil{}:
+      [CloudWord{name, 1n}]
+    case CloudWord{+word, +weight} <> rest:
+      match same:
+        case True{}:
+          CloudWord{word, 1n+weight} <> rest
+        case False{}:
+          CloudWord{word, weight} <> cloud_add.go(rest, name, head_eq(rest, name))
+
+def cloud_add(+words: List<&2, CloudWord>, +name: String) -> List<&2, CloudWord>:
+  cloud_add.go(words, name, head_eq(words, name))
+
+def head_skip(+items: List<&2, Music.Track>) -> Bool:
+  match items:
+    case Nil{}:
+      True{}
+    case Music.Track{_, _, +artist, _, _, _} <> _:
+      String.is_empty(artist)
+
+def cloud_from.go(+items: List<&2, Music.Track>, +words: List<&2, CloudWord>, +skip: Bool) -> List<&2, CloudWord>:
+  match items:
+    case Nil{}:
+      words
+    case Music.Track{_, _, +artist, _, _, _} <> rest:
+      match skip:
+        case True{}:
+          cloud_from.go(rest, words, head_skip(rest))
+        case False{}:
+          cloud_from.go(rest, cloud_add(words, artist), head_skip(rest))
+
+def cloud_from(+items: List<&2, Music.Track>, +words: List<&2, CloudWord>) -> List<&2, CloudWord>:
+  cloud_from.go(items, words, head_skip(items))
+
+def artist_cloud(+items: List<&2, Music.Track>, +cap: Nat) -> List<&2, CloudWord>:
+  List.take(&2, CloudWord, cloud_from(items, []), cap)
