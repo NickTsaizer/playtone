@@ -30,10 +30,17 @@ def fixture_update(path: String, command: Library.Command) -> IO(Ports.Commit):
     case _ _:
       IO.die(Ports.Commit, 1, "Unexpected repository update.")
 
+def verify_opened(opened: Service.Opened) -> IO(Unit):
+  match opened:
+    case Service.Opened{"fixture", Library.Library{2, [], [], [Library.Playlist{1, "Mix", []}]}}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "LibraryService did not open the injected repository snapshot.")
+
 def verify_open(result: Result<&2, &2, String, Service.Opened>) -> IO(Unit):
   match result:
-    case Done{Service.Opened{"fixture", Library.Library{2, [], [], [Library.Playlist{1, "Mix", []}]}}}:
-      IO.pure(Unit, Unit{})
+    case Done{+opened}:
+      verify_opened(opened)
     case _:
       IO.die(Unit, 1, "LibraryService did not open the injected repository snapshot.")
 
@@ -51,10 +58,17 @@ def verify_open_failure(result: Result<&2, &2, String, Service.Opened>, expected
     case Done{_}:
       IO.die(Unit, 1, "Open returned a snapshot after failing.")
 
+def verify_commit(commit: Ports.Commit) -> IO(Unit):
+  match commit:
+    case Ports.Saved{Library.Library{2, [], [], [Library.Playlist{1, "Mix", []}]}, "lock warning"}:
+      IO.pure(Unit, Unit{})
+    case _:
+      IO.die(Unit, 1, "Import lost the committed snapshot or cleanup warning.")
+
 def verify_import(result: Service.Import) -> IO(Unit):
   match result:
-    case Service.Imported{Ports.Saved{Library.Library{2, [], [], [Library.Playlist{1, "Mix", []}]}, "lock warning"}}:
-      IO.pure(Unit, Unit{})
+    case Service.Imported{+commit}:
+      verify_commit(commit)
     case _:
       IO.die(Unit, 1, "Import lost the committed snapshot or cleanup warning.")
 
@@ -86,17 +100,31 @@ def verify_initial_snapshot(data: Library.Library) -> IO(Unit):
     case _:
       IO.die(Unit, 1, "The menu lost its previous snapshot or draft after a failed save.")
 
-def verify_menu_saved(reply: Menu.Reply) -> IO(Unit):
-  match reply:
-    case Menu.Reply{Menu.Menu{"fixture", +data, _, _, _, _, Menu.MenuIdle{}, _}, None{}, "Playlist created.", None{}}:
+def verify_saved_menu(menu: Menu.Menu) -> IO(Unit):
+  match menu:
+    case Menu.Menu{"fixture", +data, _, _, _, _, Menu.MenuIdle{}, _}:
       verify_saved_snapshot(data)
     case _:
       IO.die(Unit, 1, "The menu did not publish the written snapshot.")
 
+def verify_menu_saved(reply: Menu.Reply) -> IO(Unit):
+  match reply:
+    case Menu.Reply{+menu, None{}, "Playlist created.", None{}}:
+      verify_saved_menu(menu)
+    case _:
+      IO.die(Unit, 1, "The menu did not publish the written snapshot.")
+
+def verify_failed_menu(menu: Menu.Menu) -> IO(Unit):
+  match menu:
+    case Menu.Menu{"fixture", +data, _, _, _, _, Menu.NameNew{"Blocked"}, _}:
+      verify_initial_snapshot(data)
+    case _:
+      IO.die(Unit, 1, "The menu lost its previous snapshot or draft after a failed save.")
+
 def verify_menu_failed(reply: Menu.Reply) -> IO(Unit):
   match reply:
-    case Menu.Reply{Menu.Menu{"fixture", +data, _, _, _, _, Menu.NameNew{"Blocked"}, _}, None{}, "Library: write failed", Some{"library"}}:
-      verify_initial_snapshot(data)
+    case Menu.Reply{+menu, None{}, "Library: write failed", Some{"library"}}:
+      verify_failed_menu(menu)
     case _:
       IO.die(Unit, 1, "The menu lost its previous snapshot or draft after a failed save.")
 
