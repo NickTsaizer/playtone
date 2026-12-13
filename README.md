@@ -27,6 +27,7 @@ YouTube Music access is unofficial, so search and playback may break when YouTub
 - Shuffle, Smart Shuffle, and Group Radio for endless listening based on what you already like.
 - Show lyrics on screen while a song plays.
 - Work with keyboard, mouse, or both.
+- Light on memory: it uses only about 150 MB while playing.
 
 ## Install
 
