@@ -11,7 +11,6 @@ YouTube Music access is unofficial, so search and playback may break when YouTub
 
 ![Library view with the Favorites playlist, a track playing, cover art in the side pane, and the player panel at the bottom](docs/images/library-now-playing.png)
 
-*Your library with a playlist playing. The cover of the current song is on the right.*
 
 ![Artist page with top songs, albums, and singles, with artist details in the side pane](docs/images/artist-page.png)
 
