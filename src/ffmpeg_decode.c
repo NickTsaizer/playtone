@@ -6,6 +6,7 @@
 #include <libswresample/swresample.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <alsa/asoundlib.h>
 
 static atomic_bool playtone_cache_quitting;
 static pthread_mutex_t playtone_cache_gate = PTHREAD_MUTEX_INITIALIZER;
@@ -14,6 +15,8 @@ static unsigned playtone_cache_active;
 
 // Only the playback worker owns this decoder. Each effect returns the same
 // affine reader, except close, which consumes it. No FFmpeg call owns ALSA.
+typedef struct PlaytonePump PlaytonePump;
+
 typedef struct {
   AVFormatContext *input;
   AVCodecContext *codec;
@@ -30,6 +33,8 @@ typedef struct {
   int16_t *samples;
   size_t capacity;
   int offset, frames;
+  atomic_bool interrupt;
+  PlaytonePump *pump;
 } PlaytoneAv;
 
 // Set while a cache-fill decode runs on this thread, so test fixtures can
@@ -45,7 +50,8 @@ typedef struct {
 
 static int playtone_av_interrupted(void *opaque) {
   PlaytoneAv *reader = opaque;
-  return (reader->open_cancel && atomic_load_explicit(reader->open_cancel, memory_order_relaxed)) ||
+  return atomic_load_explicit(&reader->interrupt, memory_order_relaxed) ||
+    (reader->open_cancel && atomic_load_explicit(reader->open_cancel, memory_order_relaxed)) ||
     (reader->cache_job && atomic_load(&playtone_cache_quitting)) || io_tick() >= reader->deadline;
 }
 
@@ -403,6 +409,271 @@ static Term playtone_av_close_run(Env e, Term *f, IoWork *w) {
   w->hand = (intptr_t)playtone_av_take(e, f[0]);
   return io_work(w, playtone_av_close_call, playtone_av_close_pack);
 }
+#endif
+
+// Dedicated playback pump: one native thread decodes and writes to the
+// device at the device's pace. Nothing here runs on the evaluator or the
+// shared IO helper pool, so catalog, artwork, and cache work cannot stall
+// the audio stream. Bend owns control through the atomics below.
+typedef struct {
+  snd_pcm_t *pcm;
+  snd_pcm_uframes_t buffer_frames;
+  PlaytonePump *pump;
+} PlaytonePumpDev;
+
+struct PlaytonePump {
+  PlaytoneAv *reader;
+  PlaytonePumpDev *dev;
+  atomic_bool stop, abort, paused;
+  _Atomic float gain;
+  atomic_uint_fast64_t submitted;
+  _Atomic unsigned int queued;
+  atomic_int finished;
+  char *cause;
+};
+
+static void playtone_pump_hush(const char *file, int line, const char *fn, int err, const char *fmt, ...) { (void)file; (void)line; (void)fn; (void)err; (void)fmt; }
+
+static char *playtone_pump_dup(const char *text) {
+  size_t n = strlen(text) + 1;
+  char *copy = malloc(n);
+  if (copy) memcpy(copy, text, n);
+  return copy;
+}
+
+static char *playtone_pump_decode_cause(int code) {
+  char detail[AV_ERROR_MAX_STRING_SIZE];
+  char *text;
+  if (code == AVERROR_HTTP_FORBIDDEN) return playtone_pump_dup("Audio stream expired or was refused by YouTube (HTTP 403). Select the track again to resolve a fresh URL.");
+  if (code == AVERROR_HTTP_NOT_FOUND) return playtone_pump_dup("Audio stream is unavailable (HTTP 404).");
+  if (code == AVERROR_EXIT) code = AVERROR(ETIMEDOUT);
+  av_strerror(code, detail, sizeof(detail));
+  text = malloc(strlen(detail) + 64);
+  if (text) snprintf(text, strlen(detail) + 64, "FFmpeg could not decode the audio: %s.", detail);
+  return text;
+}
+
+static int playtone_pump_write_all(PlaytonePump *pump, float *buf, int frames) {
+  snd_pcm_uframes_t done = 0;
+  while (done < (snd_pcm_uframes_t)frames) {
+    snd_pcm_sframes_t n = snd_pcm_writei(pump->dev->pcm, buf + (size_t)done * 2, (snd_pcm_uframes_t)frames - done);
+    if (n > 0) { done += (snd_pcm_uframes_t)n; continue; }
+    if (n == -EINTR) continue;
+    if (n == -EPIPE || n == -ESTRPIPE) { if (snd_pcm_recover(pump->dev->pcm, (int)n, 1) < 0) return (int)n; continue; }
+    if (n == 0) continue;
+    return (int)n;
+  }
+  return 0;
+}
+
+static void playtone_pump_refresh_queued(PlaytonePump *pump) {
+  snd_pcm_sframes_t avail = snd_pcm_avail_update(pump->dev->pcm);
+  unsigned int queued = 0;
+  if (avail < 0) { snd_pcm_recover(pump->dev->pcm, (int)avail, 1); avail = snd_pcm_avail_update(pump->dev->pcm); }
+  if (avail >= 0 && pump->dev->buffer_frames > (snd_pcm_uframes_t)avail) queued = (unsigned int)(pump->dev->buffer_frames - (snd_pcm_uframes_t)avail);
+  atomic_store_explicit(&pump->queued, queued, memory_order_relaxed);
+}
+
+static void *playtone_pump_thread(void *arg) {
+  PlaytonePump *pump = (void *)arg;
+  PlaytoneAv *reader = pump->reader;
+  float out[4096 * 2];
+  float silence[512 * 2];
+  int result = 1;
+  uint64_t epoch = io_tick();
+  uint64_t fed = 0;
+  memset(silence, 0, sizeof(silence));
+  while (!atomic_load_explicit(&pump->stop, memory_order_relaxed) && !atomic_load_explicit(&pump->abort, memory_order_relaxed)) {
+    if (atomic_load_explicit(&pump->paused, memory_order_relaxed)) {
+      epoch = io_tick() - fed * 1000000000ull / 192000ull;
+      int rc = playtone_pump_write_all(pump, silence, 512);
+      if (rc < 0) { result = 3; pump->cause = playtone_pump_dup(snd_strerror(-rc)); break; }
+      fed += 512;
+      playtone_pump_refresh_queued(pump);
+      continue;
+    }
+    // Pace ahead of instant devices (null/file sinks) at most 4x realtime;
+    // a real device blocks in writei below this cap and never waits here.
+    while (!atomic_load_explicit(&pump->stop, memory_order_relaxed) && !atomic_load_explicit(&pump->abort, memory_order_relaxed) && !atomic_load_explicit(&pump->paused, memory_order_relaxed)) {
+      uint64_t now = io_tick();
+      uint64_t elapsed = now - epoch;
+      uint64_t allowed = (elapsed / 1000000000ull) * 192000ull + ((elapsed % 1000000000ull) * 192000ull) / 1000000000ull + pump->dev->buffer_frames;
+      if (fed + 4096 <= allowed) break;
+      struct timespec ts = {0, 5000000};
+      nanosleep(&ts, NULL);
+    }
+    if (atomic_load_explicit(&pump->paused, memory_order_relaxed)) continue;
+    if (reader->frames == reader->offset) {
+      playtone_av_deadline(reader);
+      int rc = playtone_av_fill(reader);
+      if (rc < 0) { result = 3; pump->cause = playtone_pump_decode_cause(rc); break; }
+      if (reader->frames == reader->offset) { result = 1; break; }
+    }
+    int count = reader->frames - reader->offset;
+    if (count > 4096) count = 4096;
+    float gain = atomic_load_explicit(&pump->gain, memory_order_relaxed);
+    const int16_t *samples = reader->samples + (size_t)reader->offset * 2;
+    if (gain == 1.0f) {
+      for (int i = 0; i < count * 2; i += 1) out[i] = samples[i] / 32768.0f;
+    } else {
+      for (int i = 0; i < count * 2; i += 1) out[i] = samples[i] / 32768.0f * gain;
+    }
+    int rc = playtone_pump_write_all(pump, out, count);
+    if (rc < 0) { result = 3; pump->cause = playtone_pump_dup(snd_strerror(-rc)); break; }
+    reader->offset += count;
+    atomic_fetch_add_explicit(&pump->submitted, (uint64_t)count, memory_order_relaxed);
+    fed += (uint64_t)count;
+    playtone_pump_refresh_queued(pump);
+  }
+  if (atomic_load_explicit(&pump->abort, memory_order_relaxed)) result = 3;
+  else if (atomic_load_explicit(&pump->stop, memory_order_relaxed)) result = 2;
+  if (result == 1) snd_pcm_drain(pump->dev->pcm);
+  atomic_store_explicit(&pump->finished, result, memory_order_release);
+  return NULL;
+}
+
+static PlaytonePumpDev *playtone_pump_dev_take(Env e, Term term);
+
+static Term playtone_pump_start_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePump *pump = io_mem(calloc(1, sizeof(*pump)));
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[1]);
+  u32 volume = (u32)f[3];
+  pthread_t thread;
+  if (volume > 100) volume = 100;
+  pump->reader = playtone_av_take(e, f[0]);
+  pump->dev = dev;
+  atomic_init(&pump->paused, term_aux(f[2]) == CID_True);
+  atomic_init(&pump->gain, volume / 100.0f);
+  atomic_store_explicit(&pump->reader->interrupt, false, memory_order_relaxed);
+  pump->reader->pump = pump;
+  dev->pump = pump;
+  if (pthread_create(&thread, NULL, playtone_pump_thread, pump) == 0) {
+    pthread_detach(thread);
+  } else {
+    pump->cause = playtone_pump_dup("Audio output failed: cannot start playback thread.");
+    atomic_store_explicit(&pump->finished, 3, memory_order_release);
+  }
+  return playtone_av_handle(e, pump->reader);
+}
+
+static Term playtone_pump_cause_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[0]);
+  const char *cause = dev && dev->pump && dev->pump->cause ? dev->pump->cause : "";
+  return io_str(e, cause, strlen(cause));
+}
+
+static Term playtone_pump_dev_handle(Env e, void *ptr) {
+  uint64_t pointer = (uintptr_t)ptr;
+  return io_node(e, CID(PumpDev), (u32)pointer, (u32)(pointer >> 32));
+}
+
+static PlaytonePumpDev *playtone_pump_dev_take(Env e, Term term) {
+  Term words[2];
+  spare_free(e, cls_fit(2), ctr_take(e, term, 2, words));
+  return (void *)(uintptr_t)playtone_av_words(words[0], words[1]);
+}
+
+static Term playtone_pump_open_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  u32 rate = (u32)f[0];
+  PlaytonePumpDev *dev = io_mem(calloc(1, sizeof(*dev)));
+  snd_pcm_uframes_t period = 0;
+  snd_lib_error_set_handler(playtone_pump_hush);
+  if (snd_pcm_open(&dev->pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0 ||
+      snd_pcm_set_params(dev->pcm, SND_PCM_FORMAT_FLOAT_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, rate, 1, 200000) < 0 ||
+      snd_pcm_get_params(dev->pcm, &dev->buffer_frames, &period) < 0) {
+    if (dev->pcm) snd_pcm_close(dev->pcm);
+    free(dev);
+    return io_fail(e, ENODEV, "Audio.open: no audio output");
+  }
+  return io_done(e, playtone_pump_dev_handle(e, dev));
+}
+
+static Term playtone_pump_control_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[0]);
+  if (dev && dev->pump) {
+    u32 volume = (u32)f[2];
+    if (volume > 100) volume = 100;
+    atomic_store_explicit(&dev->pump->paused, term_aux(f[1]) == CID_True, memory_order_relaxed);
+    atomic_store_explicit(&dev->pump->gain, volume / 100.0f, memory_order_relaxed);
+  }
+  return term_pak(CID(Unit), 0);
+}
+
+static Term playtone_pump_stop_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[0]);
+  if (dev && dev->pump) {
+    atomic_store_explicit(&dev->pump->stop, true, memory_order_relaxed);
+    atomic_store_explicit(&dev->pump->reader->interrupt, true, memory_order_relaxed);
+  }
+  return term_pak(CID(Unit), 0);
+}
+
+static Term playtone_pump_abort_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[0]);
+  if (dev && dev->pump && !atomic_load_explicit(&dev->pump->abort, memory_order_relaxed)) {
+    uint64_t length;
+    dev->pump->cause = io_cstr(e, f[1], &length);
+    atomic_store_explicit(&dev->pump->abort, true, memory_order_relaxed);
+    atomic_store_explicit(&dev->pump->reader->interrupt, true, memory_order_relaxed);
+  }
+  return term_pak(CID(Unit), 0);
+}
+
+static Term playtone_pump_progress_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[0]);
+  uint64_t submitted = 0;
+  u32 queued = 0, finished = 0;
+  if (dev && dev->pump) {
+    PlaytonePump *pump = dev->pump;
+    uint64_t total = atomic_load_explicit(&pump->submitted, memory_order_relaxed);
+    submitted = total > UINT32_MAX ? UINT32_MAX : total;
+    finished = (u32)atomic_load_explicit(&pump->finished, memory_order_relaxed);
+    queued = atomic_load_explicit(&pump->queued, memory_order_relaxed);
+  }
+  return io_tup(e, (Term)submitted, (Term)(u32)(((uint64_t)finished << 30) | (queued & 0x3FFFFFFF)));
+}
+
+static Term playtone_pump_close_run(Env e, Term *f, IoWork *w) {
+  (void)w;
+  PlaytonePumpDev *dev = playtone_pump_dev_take(e, f[0]);
+  if (dev) {
+    if (dev->pump) { free(dev->pump->cause); free(dev->pump); }
+    if (dev->pcm) snd_pcm_close(dev->pcm);
+    free(dev);
+  }
+  return term_pak(CID(Unit), 0);
+}
+
+#ifdef CID(start_pump)
+static void __attribute__((constructor)) playtone_pump_start_register(void) { io_eff(CID(start_pump), playtone_pump_start_run); }
+#endif
+#ifdef CID(pump_cause)
+static void __attribute__((constructor)) playtone_pump_cause_register(void) { io_eff(CID(pump_cause), playtone_pump_cause_run); }
+#endif
+#ifdef CID(open_pump)
+static void __attribute__((constructor)) playtone_pump_open_register(void) { io_eff(CID(open_pump), playtone_pump_open_run); }
+#endif
+#ifdef CID(pump_control)
+static void __attribute__((constructor)) playtone_pump_control_register(void) { io_eff(CID(pump_control), playtone_pump_control_run); }
+#endif
+#ifdef CID(pump_stop)
+static void __attribute__((constructor)) playtone_pump_stop_register(void) { io_eff(CID(pump_stop), playtone_pump_stop_run); }
+#endif
+#ifdef CID(pump_abort)
+static void __attribute__((constructor)) playtone_pump_abort_register(void) { io_eff(CID(pump_abort), playtone_pump_abort_run); }
+#endif
+#ifdef CID(pump_progress)
+static void __attribute__((constructor)) playtone_pump_progress_register(void) { io_eff(CID(pump_progress), playtone_pump_progress_run); }
+#endif
+#ifdef CID(close_pump)
+static void __attribute__((constructor)) playtone_pump_close_register(void) { io_eff(CID(close_pump), playtone_pump_close_run); }
 #endif
 
 #ifdef CID(cache_disk)

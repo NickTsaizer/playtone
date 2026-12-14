@@ -6,12 +6,12 @@ Playtone is a terminal audio player written in Bend2. The Linux prototype search
 
 ## Build and verify
 
-Use [Bend 2.0.40](https://github.com/bendlang/bend/releases/tag/v2.0.40), Make, Clang, `pkg-config`, and development packages for ALSA and FFmpeg (`libavformat` 61.7.100 or later, `libavcodec`, `libavutil`, `libswresample`, and `libswscale`). Cover rendering also links `libcurl`, `libsixel`, and `zlib`. Word-synced lyrics use libyaml (`yaml-0.1` in `pkg-config`). Run `make` from the project root to build `build/playtone`. Use `make BEND=/path/to/bend` if your Bend 2.0.40 binary is not on `PATH`.
+Use [Bend 2.0.41](https://github.com/bendlang/bend/releases/tag/v2.0.41), Make, Clang, `pkg-config`, and development packages for ALSA and FFmpeg (`libavformat` 61.7.100 or later, `libavcodec`, `libavutil`, `libswresample`, and `libswscale`). Cover rendering also links `libcurl`, `libsixel`, and `zlib`. Word-synced lyrics use libyaml (`yaml-0.1` in `pkg-config`). Run `make` from the project root to build `build/playtone`. Use `make BEND=/path/to/bend` if your Bend 2.0.41 binary is not on `PATH`. Do not set `JSC_maxPerThreadStackUsage` for the commands below: on Bend 2.0.41 it makes `PROOF.bend --verdict` overflow its stack. Run the verdict with a larger thread stack instead: `(ulimit -s 65536; bend PROOF.bend --verdict)`. Under memory pressure on this machine it can still overflow; then limit cores as well: `(ulimit -s 65536; taskset -c 0-3 bend PROOF.bend --verdict)`.
 
 YouTube Music needs `curl` and `yt-dlp` on `PATH`. Playtone decodes audio in-process using the system FFmpeg libraries. It does not launch the `ffmpeg` command or pass PCM through a socket. The tests need the `ffmpeg` command to generate fixture files. Run these commands from the project root:
 
 ```sh
-JSC_maxPerThreadStackUsage=6281456 bend PROOF.bend --verdict
+(ulimit -s 65536; bend PROOF.bend --verdict)
 bend tests/core.bend
 bend tests/audio.bend
 bend tests/music.bend
@@ -20,7 +20,7 @@ bend tests/keys.bend
 bend tests/frame.bend
 bend tests/artwork.bend
 bend tests/queue.bend
-JSC_maxPerThreadStackUsage=25165824 bend tests/catalog.bend
+bend tests/catalog.bend
 bend tests/library.bend
 bend tests/favorite_artists.bend
 bend tests/library_menu.bend

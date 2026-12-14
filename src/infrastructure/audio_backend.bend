@@ -18,4 +18,4 @@ def close_audio(audio: Audio) -> IO(Unit):
   Audio.close(audio)
 
 def decode(input: Ports.Input, initial: Playback.Settings, port: Playback.Port) -> IO(Playback.Report):
-  Decoder.play(~open_audio, ~write_audio, ~close_audio, input, initial, port)
+  Decoder.play(input, initial, port)

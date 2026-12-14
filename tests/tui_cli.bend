@@ -660,8 +660,8 @@ def cancel_open(input: File, +log: String, data: String) -> IO(File):
 def start_cache(selected: File, +log: String, data: String) -> IO(File):
   do IO<File>:
     playing : File <- send_playing(selected, log, "\r", "First Song")
-    await_file(550n, False{}, cache_file(data, ".part"), 0)
     before : String <- snapshot(log)
+    await_file(550n, False{}, cache_file(data, ".part"), 0)
     wait_log(1800n, False{}, log, "0:11", String.length(before))
     return playing
 
@@ -1467,10 +1467,10 @@ def check_saved_covers(+binary: String, +fixtures: String, +scratch: String, +da
 def cover_workflows(+binary: String, +fixtures: String, +scratch: String) -> IO(Unit):
   do IO<Unit>:
     make_cover(scratch ++ "/kitty")
-    make_audio(scratch ++ "/kitty.wav", "16")
+    make_audio(scratch ++ "/kitty.wav", "600")
     test(Setup{binary, fixtures, scratch ++ "/kitty.fifo", scratch ++ "/kitty.log", scratch ++ "/kitty.tty", scratch ++ "/kitty"}, KittyCoverRun{})
     make_cover(scratch ++ "/sixel")
-    make_audio(scratch ++ "/sixel.wav", "16")
+    make_audio(scratch ++ "/sixel.wav", "600")
     test(Setup{binary, fixtures, scratch ++ "/sixel.fifo", scratch ++ "/sixel.log", scratch ++ "/sixel.tty", scratch ++ "/sixel"}, SixelCoverRun{})
     +ended : String = scratch ++ "/ended-cover"
     make_cover(ended)
@@ -1498,12 +1498,12 @@ def app_menu_workflows(+binary: String, +fixtures: String, +scratch: String) -> 
 
 def cancel_open_workflow(binary: String, fixtures: String, +data: String) -> IO(Unit):
   do IO<Unit>:
-    make_audio(data ++ ".wav", "16")
+    make_audio(data ++ ".wav", "600")
     test(Setup{binary, fixtures, data ++ ".fifo", data ++ ".log", data ++ ".tty", data}, CancelOpenRun{})
 
 def lyrics_case(+binary: String, fixtures: String, +data: String, kitty: Bool) -> IO(Unit):
   do IO<Unit>:
-    make_audio(data ++ ".wav", "64")
+    make_audio(data ++ ".wav", "600")
     make_cover(data)
     release_gate(data ++ ".cover-go")
     release_gate(data ++ ".cover-second-go")
@@ -1529,7 +1529,7 @@ def args(args: List<String>) -> IO(Unit):
     case _ <> binary <> fixtures <> +scratch <> "--audio-engine" <> Nil{}:
       do IO<Unit>:
         +play : String = scratch ++ "/playback"
-        make_audio(play ++ ".wav", "16")
+        make_audio(play ++ ".wav", "600")
         test(Setup{binary, fixtures, play ++ ".fifo", play ++ ".log", play ++ ".tty", play}, PlaybackRun{})
         cancel_open_workflow(binary, fixtures, scratch ++ "/cancel-open")
         +sink : String = scratch ++ "/sink-failure"
@@ -1551,7 +1551,7 @@ def args(args: List<String>) -> IO(Unit):
     case _ <> binary <> fixtures <> +scratch <> "--playlist-recover-only" <> Nil{}:
       do IO<Unit>:
         +data : String = scratch ++ "/playlist-art"
-        make_audio(data ++ ".wav", "6")
+        make_audio(data ++ ".wav", "600")
         make_cover(data)
         test(Setup{binary, fixtures, data ++ ".fifo", data ++ ".log", data ++ ".tty", data}, PlaylistRecoverRun{})
         assert_art_bytes(data)
@@ -1559,7 +1559,7 @@ def args(args: List<String>) -> IO(Unit):
     case _ <> binary <> fixtures <> +scratch <> "--mouse-panel" <> Nil{}:
       do IO<Unit>:
         +data : String = scratch ++ "/data"
-        make_audio(data ++ ".wav", "16")
+        make_audio(data ++ ".wav", "600")
         test(Setup{binary, fixtures, scratch ++ "/mouse.fifo", scratch ++ "/mouse.log", scratch ++ "/mouse.tty", data}, MouseRun{})
         IO.print("Mouse panel PTY integration tests passed.")
     case _ <> binary <> fixtures <> +scratch <> "--motion" <> Nil{}:
@@ -1567,7 +1567,7 @@ def args(args: List<String>) -> IO(Unit):
     case _ <> binary <> fixtures <> +scratch <> "--cache-seed" <> Nil{}:
       do IO<Unit>:
         +data : String = scratch ++ "/data"
-        make_audio(data ++ ".wav", "60")
+        make_audio(data ++ ".wav", "600")
         test(Setup{binary, fixtures, scratch ++ "/cache-seed.fifo", scratch ++ "/cache-seed.log", scratch ++ "/cache-seed.tty", data}, CacheSeedRun{})
         IO.print("Cache seed PTY integration test passed.")
     case _ <> binary <> fixtures <> scratch <> "--covers" <> Nil{}:
@@ -1587,12 +1587,12 @@ def args(args: List<String>) -> IO(Unit):
         cover_workflows(binary, fixtures, scratch)
         test(Setup{binary, fixtures, scratch ++ "/restart.fifo", scratch ++ "/restart.log", scratch ++ "/restart.tty", data}, RestartRun{})
         test(Setup{binary, fixtures, scratch ++ "/interrupt.fifo", scratch ++ "/interrupt.log", scratch ++ "/interrupt.tty", data}, InterruptRun{})
-        make_audio(data ++ ".wav", "16")
+        make_audio(data ++ ".wav", "600")
         test(Setup{binary, fixtures, scratch ++ "/playback.fifo", scratch ++ "/playback.log", scratch ++ "/playback.tty", data}, PlaybackRun{})
         cancel_open_workflow(binary, fixtures, scratch ++ "/cancel-open")
         lyrics_workflow(binary, fixtures, scratch ++ "/lyrics")
         +mouse_data : String = scratch ++ "/mouse-data"
-        make_audio(mouse_data ++ ".wav", "16")
+        make_audio(mouse_data ++ ".wav", "600")
         test(Setup{binary, fixtures, scratch ++ "/mouse.fifo", scratch ++ "/mouse.log", scratch ++ "/mouse.tty", mouse_data}, MouseRun{})
         test(Setup{binary, fixtures, scratch ++ "/motion.fifo", scratch ++ "/motion.log", scratch ++ "/motion.tty", data}, MotionRun{})
         test(Setup{binary, fixtures, scratch ++ "/sink-failure.fifo", scratch ++ "/sink-failure.log", scratch ++ "/sink-failure.tty", data}, SinkFailureRun{})
@@ -1600,7 +1600,7 @@ def args(args: List<String>) -> IO(Unit):
         make_audio(scratch ++ "/exact.wav", "10")
         test(Setup{binary, fixtures, scratch ++ "/exact.fifo", scratch ++ "/exact.log", scratch ++ "/exact.tty", scratch ++ "/exact"}, CacheExactRun{})
         +skip : String = scratch ++ "/skip"
-        make_audio(skip ++ ".wav", "60")
+        make_audio(skip ++ ".wav", "600")
         save_cover(skip ++ ".cover.png", "color=red:s=80x40")
         release_gate(skip ++ ".cover-go")
         release_gate(skip ++ ".cover-second-go")
@@ -1608,11 +1608,11 @@ def args(args: List<String>) -> IO(Unit):
         test(Setup{binary, fixtures, skip ++ ".fifo", skip ++ ".log", skip ++ ".tty", skip}, CacheSkipRun{})
         check_saved_covers(binary, fixtures, scratch, skip)
         +playlist : String = scratch ++ "/playlist-art"
-        make_audio(playlist ++ ".wav", "6")
+        make_audio(playlist ++ ".wav", "600")
         make_cover(playlist)
         test(Setup{binary, fixtures, playlist ++ ".fifo", playlist ++ ".log", playlist ++ ".tty", playlist}, PlaylistRecoverRun{})
         assert_art_bytes(playlist)
-        make_audio(scratch ++ "/close.wav", "60")
+        make_audio(scratch ++ "/close.wav", "600")
         test(Setup{binary, fixtures, scratch ++ "/close.fifo", scratch ++ "/close.log", scratch ++ "/close.tty", scratch ++ "/close"}, CacheQuitRun{})
         IO.print("Fullscreen PTY integration tests passed.")
     case _:

@@ -1,6 +1,5 @@
 import Base
 import ./audio.bend as Sink
-import ./controls.bend as Controls
 import ./application/audio_ports.bend as Ports
 import ./playback.bend as Playback
 
@@ -145,25 +144,71 @@ def settings(port: Playback.Port, current: Playback.Settings) -> IO(Playback.Set
     case _:
       IO.pure(Playback.Settings, current)
 
-type Feed is Data:
-  Feed{deadline: Nat, settings: Playback.Settings, submitted: U32, report_at: Nat}
+type PumpDev is Data:
+  PumpDev{low: U32, high: U32}
 
-type Pump is Type:
-  Reading{reader: Reader, audio: Audio, feed: Feed}
-  Finishing{report: Playback.Report}
+type PumpDone is Data:
+  PumpEnded{}
+  PumpFault{cause: String}
+  PumpCancelled{}
 
-type Depth is Type:
-  Depth{audio: Audio, queued: U32}
+def open_pump(rate: U32) -> IO(Result<&1, &1, U32 & String, PumpDev>):
+  import "./ffmpeg_decode.c"
 
-def depth_of(pair: Audio & U32) -> Depth:
-  (audio, queued) = pair
-  Depth{audio, queued}
+def start_pump(reader: Reader, dev: PumpDev, paused: Bool, volume: U32) -> IO(Reader):
+  import "./ffmpeg_decode.c"
 
-def finish(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), reader: Reader, audio: Audio, report: Playback.Report) -> IO(Pump):
-  do IO<Pump>:
-    close_input(reader)
-    close_audio(audio)
-    return Finishing{report}
+def pump_cause(dev: PumpDev) -> IO(String):
+  import "./ffmpeg_decode.c"
+
+def pump_control(dev: PumpDev, paused: Bool, volume: U32) -> IO(Unit):
+  import "./ffmpeg_decode.c"
+
+def pump_stop(dev: PumpDev) -> IO(Unit):
+  import "./ffmpeg_decode.c"
+
+def pump_abort(dev: PumpDev, cause: String) -> IO(Unit):
+  import "./ffmpeg_decode.c"
+
+def pump_progress(dev: PumpDev) -> IO(U32 & U32):
+  import "./ffmpeg_decode.c"
+
+def close_pump(dev: PumpDev) -> IO(Unit):
+  import "./ffmpeg_decode.c"
+
+def settings_paused(next: Playback.Settings) -> Bool:
+  match next:
+    case Playback.Settings{paused, _}:
+      paused
+
+def watch_controls(dev: PumpDev, next: Playback.Settings) -> IO(Unit):
+  match next:
+    case Playback.Settings{paused, volume}:
+      pump_control(dev, paused, volume)
+
+def watch_stop(dev: PumpDev, active: Bool, stopped: Bool) -> IO(Unit):
+  match active stopped:
+    case True{} False{}:
+      pump_stop(dev)
+    case _ _:
+      IO.pure(Unit, Unit{})
+
+def watch_abort(dev: PumpDev, expired: Bool, aborted: Bool) -> IO(Unit):
+  match expired aborted:
+    case True{} False{}:
+      pump_abort(dev, "Audio ring stopped making room.")
+    case _ _:
+      IO.pure(Unit, Unit{})
+
+def watch_announce(port: Playback.Port, announce: Bool) -> IO(Unit):
+  match announce:
+    case True{}:
+      Ports.publish(port, Playback.Loaded{})
+    case False{}:
+      IO.pure(Unit, Unit{})
+
+type Watch is Data:
+  Watch{current: Playback.Settings, report_at: Nat, deadline_at: Nat, last_submitted: U32, announced: Bool, stopped: Bool, aborted: Bool, finished: Bool}
 
 def report_progress(due: Bool, +now: Nat, report_at: Nat, frames: U32, buffered: U32, port: Playback.Port) -> IO(Nat):
   match due:
@@ -177,144 +222,96 @@ def report_progress(due: Bool, +now: Nat, report_at: Nat, frames: U32, buffered:
 def heard(+submitted: U32, queued: U32) -> U32:
   U32.sub(submitted, U32.min(submitted, queued))
 
-def finish_measured(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), depth: Depth, +submitted: U32, report: Playback.Report, port: Playback.Port) -> IO(Pump):
-  match depth:
-    case Depth{audio, queued}:
-      do IO<Pump>:
-        Ports.publish(port, Playback.Progress{heard(submitted, queued), submitted})
-        close_audio(audio)
-        return Finishing{report}
-
-def finish_segment(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), reader: Reader, audio: Audio, feed: Feed, report: Playback.Report, port: Playback.Port) -> IO(Pump):
-  match feed:
-    case Feed{_, _, submitted, _}:
-      do IO<Pump>:
-        depth : Audio & U32 <- write_audio(audio, [])
-        close_input(reader)
-        finish_measured(~open_audio, ~write_audio, ~close_audio, depth_of(depth), submitted, report, port)
-
-def drain(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), fuel: Nat, stopped: Bool, depth: Depth, +submitted: U32, +port: Playback.Port) -> IO(Pump):
-  match fuel stopped depth:
-    case _ True{} current:
-      finish_measured(~open_audio, ~write_audio, ~close_audio, current, submitted, Playback.Cancelled{}, port)
-    case _ False{} Depth{audio, 0}:
-      do IO<Pump>:
-        cancel : Bool <- Ports.stop_requested(port, 50)
-        finish_measured(~open_audio, ~write_audio, ~close_audio, Depth{audio, 0}, submitted, Bool.pick(Playback.Report, cancel, Playback.Cancelled{}, Playback.Ended{}), port)
-    case 0n False{} current:
-      finish_measured(~open_audio, ~write_audio, ~close_audio, current, submitted, Playback.Fault{"Audio ring did not empty."}, port)
-    case 1n+next False{} Depth{audio, _}:
-      do IO<Pump>:
-        cancel : Bool <- Ports.stop_requested(port, Sink.poll_ms())
-        pair : Audio & U32 <- write_audio(audio, [])
-        drain(~open_audio, ~write_audio, ~close_audio, next, cancel, depth_of(pair), submitted, port)
-
-def eof(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), report: Playback.Report, reader: Reader, audio: Audio, submitted: U32, port: Playback.Port) -> IO(Pump):
-  match report:
-    case Playback.Ended{}:
-      do IO<Pump>:
-        close_input(reader)
-        depth : Audio & U32 <- write_audio(audio, [])
-        drain(~open_audio, ~write_audio, ~close_audio, 600n, False{}, depth_of(depth), submitted, port)
-    case other:
-      finish(~open_audio, ~write_audio, ~close_audio, reader, audio, other)
-
-def announce(submitted: U32, port: Playback.Port) -> IO(Unit):
-  match submitted:
-    case 0:
-      Ports.publish(port, Playback.Loaded{})
-    case _:
-      IO.pure(Unit, Unit{})
-
-def after_write(pair: Audio & U32, reader: Reader, feed: Feed) -> Pump:
-  (audio, _) = pair
-  Reading{reader, audio, feed}
-
-def received(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), stop: Bool, reader: Reader, result: Result<&1, &1, U32 & String, Maybe<&2, Block>>, audio: Audio, feed: Feed, +port: Playback.Port) -> IO(Pump):
-  match stop result feed:
-    case True{} _ current:
-      finish_segment(~open_audio, ~write_audio, ~close_audio, reader, audio, current, Playback.Cancelled{}, port)
-    case False{} Fail{(_, cause)} current:
-      finish_segment(~open_audio, ~write_audio, ~close_audio, reader, audio, current, Playback.Fault{cause}, port)
-    case False{} Done{None{}} Feed{_, _, +submitted, _}:
-      eof(~open_audio, ~write_audio, ~close_audio, Playback.end_report(Bool.not(U32.is_zero(submitted))), reader, audio, submitted, port)
-    case False{} Done{Some{Block{frames, samples}}} Feed{_, Playback.Settings{paused, +volume}, +submitted, report_at}:
-      do IO<Pump>:
-        now : Nat <- IO.now()
-        pair : Audio & U32 <- write_audio(audio, Controls.apply_volume(volume, samples))
-        announce(submitted, port)
-        return after_write(pair, reader, Feed{Nat.add(now, 6500n), Playback.Settings{paused, volume}, U32.add(submitted, frames), report_at})
-
-def handle_reply(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), stop: Bool, reply: Reader & Result<&1, &1, U32 & String, Maybe<&2, Block>>, audio: Audio, feed: Feed, port: Playback.Port) -> IO(Pump):
-  (reader, result) = reply
-  received(~open_audio, ~write_audio, ~close_audio, stop, reader, result, audio, feed, port)
-
-def fill(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), frames: U32, expired: Bool, reader: Reader, audio: Audio, feed: Feed, +port: Playback.Port) -> IO(Pump):
-  match frames expired:
-    case 0 True{}:
-      finish(~open_audio, ~write_audio, ~close_audio, reader, audio, Playback.Fault{"Audio ring stopped making room."})
-    case 0 False{}:
-      IO.pure(Pump, Reading{reader, audio, feed})
-    case n _:
-      do IO<Pump>:
-        reply : Reader & Result<&1, &1, U32 & String, Maybe<&2, Block>> <- read_pcm(reader, U32.min(n, 4096))
-        stop : Bool <- Ports.stop_requested(port, 0)
-        handle_reply(~open_audio, ~write_audio, ~close_audio, stop, reply, audio, feed, port)
-
-def refill(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), paused: Bool, reader: Reader, audio: Audio, queued: U32, +now: Nat, feed: Feed, port: Playback.Port) -> IO(Pump):
-  match paused feed:
-    case True{} Feed{_, current, submitted, report_at}:
-      IO.pure(Pump, Reading{reader, audio, Feed{Nat.add(now, 6500n), current, submitted, report_at}})
-    case False{} Feed{+deadline, current, submitted, report_at}:
-      fill(~open_audio, ~write_audio, ~close_audio, Sink.refill_frames(Sink.high_water(), queued), Nat.is_ge(now, deadline), reader, audio, Feed{deadline, current, submitted, report_at}, port)
-
-def service_depth(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), depth: Depth, reader: Reader, feed: Feed, +current: Playback.Settings, +port: Playback.Port) -> IO(Pump):
-  match depth feed current:
-    case Depth{audio, +queued} Feed{deadline, _, +submitted, +report_at} Playback.Settings{paused, _}:
-      do IO<Pump>:
+def watch_values(+dev: PumpDev, +port: Playback.Port, progress: U32 & U32, current: Playback.Settings, +report_at: Nat, +deadline_at: Nat, last_submitted: U32, +announced: Bool, +stopped: Bool, +aborted: Bool) -> IO(Watch):
+  match progress:
+    case (+submitted, +packed):
+      do IO<Watch>:
+        +queued : U32 = (packed % 1073741824 : U32)
+        +finished : U32 = (packed / 1073741824 : U32)
         +now : Nat <- IO.now()
-        +estimated : U32 = heard(submitted, queued)
-        next_report : Nat <- report_progress(Nat.is_le(report_at, now), now, report_at, estimated, submitted, port)
-        refill(~open_audio, ~write_audio, ~close_audio, paused, reader, audio, queued, now, Feed{deadline, current, submitted, next_report}, port)
+        +next : Playback.Settings <- settings(port, current)
+        +stop : Bool <- Ports.stop_requested(port, 50)
+        +paused : Bool = settings_paused(next)
+        +fresh : Bool = U32.is_ne(submitted, last_submitted)
+        +deadline_next : Nat = Bool.pick(Nat, paused || fresh, Nat.add(now, 6500n), deadline_at)
+        +expired : Bool = Bool.not(paused) && Bool.not(fresh) && Nat.is_ge(now, deadline_at)
+        +announced_next : Bool = announced || U32.is_ne(submitted, 0)
+        watch_controls(dev, next)
+        watch_stop(dev, stop, stopped)
+        watch_abort(dev, expired, aborted)
+        watch_announce(port, Bool.not(announced) && U32.is_ne(submitted, 0))
+        next_report : Nat <- report_progress(Nat.is_le(report_at, now) || U32.is_ne(finished, 0), now, report_at, heard(submitted, queued), submitted, port)
+        return Watch{next, next_report, deadline_next, submitted, announced_next, stopped || stop, aborted || expired, U32.is_ne(finished, 0)}
 
-def pump_step(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), stop: Bool, reader: Reader, audio: Audio, +feed: Feed, +port: Playback.Port) -> IO(Pump):
-  match stop feed:
-    case True{} current:
-      finish_segment(~open_audio, ~write_audio, ~close_audio, reader, audio, current, Playback.Cancelled{}, port)
-    case False{} Feed{_, current, _, _}:
-      do IO<Pump>:
-        next : Playback.Settings <- settings(port, current)
-        depth : Audio & U32 <- write_audio(audio, [])
-        service_depth(~open_audio, ~write_audio, ~close_audio, depth_of(depth), reader, feed, next, port)
+def watch_progress(dev: PumpDev, port: Playback.Port, watch: Watch, progress: U32 & U32) -> IO(Watch):
+  match watch:
+    case Watch{+current, +report_at, +deadline_at, +last_submitted, +announced, +stopped, +aborted, _}:
+      watch_values(dev, port, progress, current, report_at, deadline_at, last_submitted, announced, stopped, aborted)
 
-def pump(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), fuel: Nat, state: Pump, +port: Playback.Port) -> IO(Playback.Report):
-  match fuel state:
-    case _ Finishing{report}:
-      IO.pure(Playback.Report, report)
-    case 0n Reading{reader, audio, _}:
-      do IO<Playback.Report>:
-        close_input(reader)
-        close_audio(audio)
-        return Playback.Fault{"Playback limit reached."}
-    case 1n+next Reading{reader, audio, feed}:
-      do IO<Playback.Report>:
-        stop : Bool <- Ports.stop_requested(port, Sink.poll_ms())
-        updated : Pump <- pump_step(~open_audio, ~write_audio, ~close_audio, stop, reader, audio, feed, port)
-        pump(~open_audio, ~write_audio, ~close_audio, next, updated, port)
+def watch_step(dev: PumpDev, port: Playback.Port, watch: Watch, progress: U32 & U32) -> IO(Watch):
+  match watch:
+    case Watch{+current, +report_at, +deadline_at, +last_submitted, +announced, +stopped, +aborted, _}:
+      watch_progress(dev, port, Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, False{}}, progress)
 
-def open_sink(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), result: Result<&1, &1, U32 & String, Audio>, reader: Reader, initial: Playback.Settings, +port: Playback.Port) -> IO(Playback.Report):
+def pump_loop(fuel: Nat, +dev: PumpDev, +port: Playback.Port, watch: Watch) -> IO(Watch):
+  match fuel watch:
+    case _ Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, True{}}:
+      IO.pure(Watch, Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, True{}})
+    case 0n Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, False{}}:
+      IO.pure(Watch, Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, False{}})
+    case 1n+left Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, False{}}:
+      do IO<Watch>:
+        progress : U32 & U32 <- pump_progress(dev)
+        next : Watch <- watch_step(dev, port, Watch{current, report_at, deadline_at, last_submitted, announced, stopped, aborted, False{}}, progress)
+        pump_loop(left, dev, port, next)
+
+def pump_report(result: PumpDone, submitted: U32) -> Playback.Report:
   match result:
+    case PumpEnded{}:
+      Playback.end_report(U32.is_ne(submitted, 0))
+    case PumpFault{cause}:
+      Playback.Fault{cause}
+    case PumpCancelled{}:
+      Playback.Cancelled{}
+
+def pump_result(finished: U32, cause: String) -> PumpDone:
+  match finished:
+    case 1:
+      PumpEnded{}
+    case 2:
+      PumpCancelled{}
+    case _:
+      PumpFault{cause}
+
+def pump_finish(progress: U32 & U32, cause: String) -> Playback.Report:
+  match progress:
+    case (submitted, packed):
+      pump_report(pump_result((packed / 1073741824 : U32), cause), submitted)
+
+def run_pump_main(reader: Reader, +dev: PumpDev, +initial: Playback.Settings, +port: Playback.Port) -> IO(Playback.Report):
+  match initial:
+    case Playback.Settings{paused, volume}:
+      do IO<Playback.Report>:
+        Ports.publish(port, Playback.Opened{})
+        +now : Nat <- IO.now()
+        started : Reader <- start_pump(reader, dev, paused, volume)
+        looped : Watch <- pump_loop(10000000n, dev, port, Watch{initial, now, Nat.add(now, 6500n), 0, False{}, False{}, False{}, False{}})
+        progress : U32 & U32 <- pump_progress(dev)
+        cause : String <- pump_cause(dev)
+        close_pump(dev)
+        close_input(started)
+        return pump_finish(progress, cause)
+
+def pump_opened(device: Result<&1, &1, U32 & String, PumpDev>, reader: Reader, initial: Playback.Settings, +port: Playback.Port) -> IO(Playback.Report):
+  match device:
     case Fail{(_, cause)}:
       do IO<Playback.Report>:
         close_input(reader)
         return Playback.Fault{cause}
-    case Done{audio}:
-      do IO<Playback.Report>:
-        Ports.publish(port, Playback.Opened{})
-        +now : Nat <- IO.now()
-        pump(~open_audio, ~write_audio, ~close_audio, 10000000n, Reading{reader, audio, Feed{Nat.add(now, 6500n), initial, 0, now}}, port)
+    case Done{+dev}:
+      run_pump_main(reader, dev, initial, port)
 
-def opened(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), result: OpenResult, initial: Playback.Settings, port: Playback.Port) -> IO(Playback.Report):
+def opened(result: OpenResult, initial: Playback.Settings, port: Playback.Port) -> IO(Playback.Report):
   match result:
     case OpenCancelled{}:
       IO.pure(Playback.Report, Playback.Cancelled{})
@@ -322,12 +319,12 @@ def opened(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_a
       IO.pure(Playback.Report, Playback.Fault{cause})
     case Opened{reader}:
       do IO<Playback.Report>:
-        device : Result<&1, &1, U32 & String, Audio> <- open_audio(Sink.rate())
-        open_sink(~open_audio, ~write_audio, ~close_audio, device, reader, initial, port)
+        device : Result<&1, &1, U32 & String, PumpDev> <- open_pump(Sink.rate())
+        pump_opened(device, reader, initial, port)
 
-def play(~open_audio: U32 -> IO(Result<&1, &1, U32 & String, Audio>), ~write_audio: Audio -> List<&2, F32> -> IO(Audio & U32), ~close_audio: Audio -> IO(Unit), input: Ports.Input, initial: Playback.Settings, +port: Playback.Port) -> IO(Playback.Report):
+def play(input: Ports.Input, initial: Playback.Settings, +port: Playback.Port) -> IO(Playback.Report):
   match port:
     case Playback.Port{cancel, _, _}:
       do IO<Playback.Report>:
         result : OpenResult <- open_input(input, cancel)
-        opened(~open_audio, ~write_audio, ~close_audio, result, initial, port)
+        opened(result, initial, port)
