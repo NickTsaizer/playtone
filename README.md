@@ -5,7 +5,7 @@
 
 > **Work in progress.** Playtone is still being developed. Screens and behavior may change, and this is not a stable release yet.
 
-Playtone is a music player that runs in a terminal on Linux. Search YouTube Music, play songs, browse artists and playlists, and keep your own library — all without leaving the terminal. No browser needed.
+Playtone is a full music player that runs in a terminal on Linux. Search YouTube Music, play songs, browse artists and playlists, keep your own library, and discover new music through recommendations and radio — all without leaving the terminal. It is meant to handle everyday listening on its own, with no browser-based streaming service needed day to day.
 
 YouTube Music access is unofficial, so search and playback may break when YouTube changes things.
 
@@ -23,7 +23,8 @@ YouTube Music access is unofficial, so search and playback may break when YouTub
 - Keep your own library: Favorites, favorite artists, your playlists, and playback history.
 - Import your playlists from Drift.
 - Play songs offline. Songs you have played before stay available without internet.
-- Shuffle, Smart Shuffle, and Group Radio for endless listening based on what you already like.
+- Discover new music with recommendations. Smart Shuffle mixes songs you have not queued into your queue, based on the artists already in it.
+- Start a radio from a song, an artist, or a playlist — or from your Favorites or History — and it keeps playing related music.
 - Show lyrics on screen while a song plays.
 - Work with keyboard, mouse, or both.
 - Light on memory: it uses only about 150 MB while playing.
@@ -90,8 +91,8 @@ To bring over your Drift playlists, open the menu with `M` and choose **Import p
 ## Listening modes
 
 - **Shuffle** plays the rest of the queue in random order.
-- **Smart Shuffle** does the same, but sometimes slips in a song you have not queued. If no suggestion is available, it just plays your queue.
-- **Group Radio** builds an endless stream from a group of artists. Press `S` to stop it and go back to your queue.
+- **Smart Shuffle** does the same, but sometimes slips in a recommended song you have not queued, chosen from the artists in your queue. If no suggestion is available, it just plays your queue.
+- **Radio** keeps playing related songs with no fixed end. Start one from a song, an artist, a playlist, your Favorites, or your History, from the item's context menu. Press `S` to stop the radio and go back to your queue.
 - **Repeat** can repeat the whole queue, or the same song over and over.
 
 ## Lyrics and offline listening
